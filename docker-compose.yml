@@ -22,6 +22,7 @@ services:
 #      - "8000:8000"
     volumes:
       - ./docker-config/mmc:/MaiMBot/config # 持久化bot配置文件
+      - ./prompts:/MaiMBot/prompts # 提示词模板：宿主机可直接改，WebUI 编辑也会落到宿主机
       - ./data/MaiMBot:/MaiMBot/data # 共享目录
       - ./data/MaiMBot-plugin-data:/MaiMBot/data/plugins # 插件持久数据目录，与插件源码目录隔离
       - ./data/MaiMBot/emoji:/data/emoji # 持久化表情包
