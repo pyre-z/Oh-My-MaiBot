@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 
 from src.maisaka import reasoning_engine as re_mod
@@ -49,8 +49,9 @@ def _engine():
     class _Runtime:
         session_id = "s1"
         log_prefix = "[test]"
-        _chat_history: List[Any] = []
-        _max_context_tokens: Optional[int] = 1000
+        _chat_history = []
+        _max_context_tokens = 1000
+        _max_context_size = 64
 
         class _ChatLoop:
             last_planner_prompt_tokens = 0
@@ -122,7 +123,7 @@ def test_no_prefetch_below_trigger_ratio() -> None:
 def test_prefetch_triggered_above_ratio() -> None:
     engine = _engine()
     engine._runtime._max_context_tokens = 1000
-    engine._runtime._chat_loop_service.last_planner_prompt_tokens = 800  # 80%，已进入预热区间
+    engine._runtime._chat_loop_service.last_planner_prompt_tokens = 960  # 96%，已进入预热区间
     engine._runtime._chat_history = [_FakeUserMessage("a", 1.0)]
     engine._runtime._chat_loop_service.planner_request_snapshot = object()
 
@@ -134,18 +135,37 @@ def test_prefetch_triggered_above_ratio() -> None:
     assert called[0]["planner_snapshot"] is not None
 
 
-def test_prefetch_skipped_without_token_limit() -> None:
-    """条数模式下裁切不额外花模型调用，不需要预压。"""
+def test_prefetch_works_in_message_count_mode() -> None:
+    """条数模式同样要预压：摘要请求本身要十几秒，一样会阻塞下一轮。"""
 
     engine = _engine()
     engine._runtime._max_context_tokens = None
-    engine._runtime._chat_loop_service.last_planner_prompt_tokens = 999999
+    engine._runtime._max_context_size = 100
+    # 96 条 > 100 * 0.95，进入预热区间
+    engine._runtime._chat_history = [_FakeUserMessage(f"m{i}", float(i)) for i in range(96)]
+    engine._runtime._chat_loop_service.planner_request_snapshot = object()
+
+    called: List[Dict[str, Any]] = []
+    engine._schedule_prefetch_compaction = lambda **k: called.append(k)  # type: ignore[method-assign]
+
+    engine._maybe_schedule_prefetch_compaction()
+    assert len(called) == 1, "条数模式进入预热区间应触发预压"
+
+
+def test_prefetch_skipped_when_count_below_ratio() -> None:
+    """条数模式下消息还不够多时不该预压。"""
+
+    engine = _engine()
+    engine._runtime._max_context_tokens = None
+    engine._runtime._max_context_size = 100
+    engine._runtime._chat_history = [_FakeUserMessage(f"m{i}", float(i)) for i in range(20)]
+    engine._runtime._chat_loop_service.planner_request_snapshot = object()
 
     called: List[bool] = []
     engine._schedule_prefetch_compaction = lambda **_k: called.append(True)  # type: ignore[method-assign]
 
     engine._maybe_schedule_prefetch_compaction()
-    assert called == []
+    assert called == [], "20 条远低于 100 条的预热区间"
 
 
 def test_debounce_blocks_immediate_repeat() -> None:

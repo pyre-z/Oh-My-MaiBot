@@ -80,7 +80,6 @@ from src.maisaka.context.messages import (
 )
 from src.maisaka.context.post_processor import (
     MIN_RETAINED_CHAT_MESSAGES,
-    TRIM_TARGET_RATIO,
     _compute_trim_boundary,
     process_chat_history_after_cycle,
 )
@@ -120,7 +119,8 @@ STOP_AFTER_EXECUTION_PAUSE_REASON = "stop_after_execution"
 # 同一批次两次预压之间的最小间隔，避免短时间内反复请求模型压同一段前缀。
 COMPACTION_MIN_INTERVAL_SECONDS = 60.0
 # 上下文水位达到上限的这个比例时开始提前压缩，把 18s 的摘要开销挪到回复空档。
-PREFETCH_TRIGGER_RATIO = 0.5
+# 条数模式下需要更晚才触发：预热太早的话，预压覆盖不到撞线时的裁切范围，白压一次。
+PREFETCH_TRIGGER_RATIO = 0.95
 
 
 @dataclass(frozen=True, slots=True)
@@ -1491,13 +1491,17 @@ class MaisakaReasoningEngine:
         if len(history) < 2:
             return
         max_tokens = self._runtime._max_context_tokens
-        # 预压只在 token 模式有意义：条数模式下裁切本身不产生额外模型调用成本。
-        if max_tokens is None:
-            return
-        # _compute_trim_boundary 的 target_context_count 是「保留多少条上下文」，
-        # 不是 token 数。token 模式下按条数估算：保留最近若干条，其余进预压批次。
+        # 两种模式都要预压：摘要请求本身要花十几秒，条数模式同样会阻塞下一轮。
         history_count = sum(1 for message in history if message.count_in_context)
-        target_count = max(MIN_RETAINED_CHAT_MESSAGES, int(history_count * TRIM_TARGET_RATIO))
+        # 预压时历史还没撞线，边界必然小于撞线时的边界；
+        # 因此预压要尽量多压（只保留最小保护尾巴），让覆盖范围最大化才能命中。
+        if max_tokens is None:
+            max_context_size = self._runtime._max_context_size
+            if max_context_size is None or history_count < int(max_context_size * PREFETCH_TRIGGER_RATIO):
+                return
+            target_count = MIN_RETAINED_CHAT_MESSAGES
+        else:
+            target_count = MIN_RETAINED_CHAT_MESSAGES
         try:
             boundary = _compute_trim_boundary(
                 history,
@@ -1573,15 +1577,22 @@ class MaisakaReasoningEngine:
         """
 
         max_tokens = self._runtime._max_context_tokens
+        history = list(self._runtime._chat_history)
+        history_count = sum(1 for message in history if message.count_in_context)
         if max_tokens is None:
-            return
-        prompt_tokens = self._runtime._chat_loop_service.last_planner_prompt_tokens
-        if prompt_tokens < max_tokens * PREFETCH_TRIGGER_RATIO:
-            return
+            # 条数模式：消息条数进入预热区间就提前压。
+            max_context_size = self._runtime._max_context_size
+            if max_context_size is None:
+                return
+            if history_count < int(max_context_size * PREFETCH_TRIGGER_RATIO):
+                return
+        else:
+            prompt_tokens = self._runtime._chat_loop_service.last_planner_prompt_tokens
+            if prompt_tokens < max_tokens * PREFETCH_TRIGGER_RATIO:
+                return
         planner_snapshot = self._runtime._chat_loop_service.planner_request_snapshot
         if planner_snapshot is None:
             return
-        history = list(self._runtime._chat_history)
         previous_summary = next(
             (m for m in reversed(history) if isinstance(m, ContextSummaryMessage)), None
         )
