@@ -156,3 +156,57 @@ async def test_timeout_does_not_cancel_underlying_work(monkeypatch: pytest.Monke
     assert not completed.is_set(), "超时返回时底层任务不该已完成"
     await asyncio.wait_for(completed.wait(), timeout=2.0)
     assert completed.is_set(), "底层任务被 cancel 了，缓存将永远写不进去"
+
+
+@pytest.mark.asyncio
+async def test_detached_task_exception_is_retrieved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """超时放手后的后台任务抛异常时，必须被登记并取回，不能静默泄漏。"""
+
+    warnings_seen: list[str] = []
+    monkeypatch.setattr(
+        reasoning_engine.logger, "warning", lambda msg, *a, **k: warnings_seen.append(str(msg))
+    )
+
+    started = asyncio.Event()
+
+    async def boom() -> None:
+        started.set()
+        await asyncio.sleep(0.1)
+        raise RuntimeError("后台炸了")
+
+    task = asyncio.ensure_future(boom())
+    reasoning_engine._track_detached_task(task, name="启发式记忆")
+
+    # 登记后应被持有
+    assert task in reasoning_engine._DETACHED_INJECTION_TASKS
+
+    await started.wait()
+    await asyncio.sleep(0.3)
+
+    assert any("后台启发式记忆注入最终失败" in w for w in warnings_seen), (
+        f"后台任务异常未被取回，警告={warnings_seen}"
+    )
+    # 完成后从登记表移除，不留悬挂引用
+    assert not reasoning_engine._DETACHED_INJECTION_TASKS
+
+
+@pytest.mark.asyncio
+async def test_detached_cancelled_task_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """被取消的后台任务不该报「失败」警告（取消不是异常）。"""
+
+    warnings_seen: list[str] = []
+    monkeypatch.setattr(
+        reasoning_engine.logger, "warning", lambda msg, *a, **k: warnings_seen.append(str(msg))
+    )
+
+    async def hang() -> None:
+        await asyncio.sleep(5)
+
+    task = asyncio.ensure_future(hang())
+    reasoning_engine._track_detached_task(task, name="人物画像")
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await asyncio.sleep(0.1)
+
+    assert warnings_seen == [], f"取消不该报警告，实际={warnings_seen}"
+    assert not reasoning_engine._DETACHED_INJECTION_TASKS

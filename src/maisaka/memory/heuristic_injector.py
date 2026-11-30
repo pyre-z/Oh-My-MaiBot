@@ -50,6 +50,9 @@ class HeuristicMemoryInjector:
 
     def __init__(self) -> None:
         self._states: dict[str, HeuristicMemoryRecallState] = {}
+        # 正在计算中的 session。超时后旧任务仍会在后台跑完并写缓存，此时若下一轮
+        # 再判定「可触发」就会重复跑一次完整 LLM+embedding，且两次结果互相覆盖。
+        self._inflight: set[str] = set()
         self._impression_client = LLMServiceClient(
             task_name="fast_model",
             request_type="heuristic_memory_impression",
@@ -84,6 +87,12 @@ class HeuristicMemoryInjector:
         if state.cached_reference and cache_ttl > 0 and now < state.cache_expires_at:
             return state.cached_reference
 
+        # 已有同一 session 的计算在途（通常是上一轮超时后仍在后台跑）：本轮直接跳过，
+        # 避免重复消耗一次 LLM+embedding，也避免两次结果互相覆盖缓存。
+        if session.session_id in self._inflight:
+            logger.debug(f"启发式记忆跳过：session={session.session_id} 已有计算在途")
+            return ""
+
         if not self._can_trigger(
             state=state,
             total_message_count=total_message_count,
@@ -110,6 +119,7 @@ class HeuristicMemoryInjector:
             active_person_ids=self._collect_active_person_ids(recent_messages),
             total_message_count=total_message_count,
         )
+        self._inflight.add(session.session_id)
         try:
             impression = await self._build_chat_impression(context)
             if not impression:
@@ -124,6 +134,10 @@ class HeuristicMemoryInjector:
             self.clear_session_reference(session.session_id)
             logger.debug(f"启发式记忆自然拉起失败，已跳过: {exc}", exc_info=True)
             return ""
+        finally:
+            # 无论成功、失败还是被外层取消，都要释放在途标记，否则该 session
+            # 会永久卡在「有计算在途」而再也拉不起记忆。
+            self._inflight.discard(session.session_id)
 
         state.last_recall_at = now
         state.last_message_count = total_message_count

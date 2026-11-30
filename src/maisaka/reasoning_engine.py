@@ -127,6 +127,26 @@ PREFETCH_TRIGGER_RATIO = 0.95
 INJECTION_TIMEOUT_PERSON_PROFILE = 3.0
 INJECTION_TIMEOUT_HEURISTIC_MEMORY = 8.0
 
+# 超时后被「放手」的后台任务登记处。必须放在模块级：任务在 measure_injection 返回后
+# 仍需继续跑完以写入缓存，若只靠函数局部集合持有引用，异常将无人取回。
+_DETACHED_INJECTION_TASKS: set[asyncio.Task] = set()
+
+
+def _track_detached_task(task: asyncio.Task, *, name: str) -> None:
+    """登记超时后继续运行的后台任务，并在完成时取回异常避免静默泄漏。"""
+
+    _DETACHED_INJECTION_TASKS.add(task)
+
+    def _on_done(finished: asyncio.Task) -> None:
+        _DETACHED_INJECTION_TASKS.discard(finished)
+        if finished.cancelled():
+            return
+        exc = finished.exception()
+        if exc is not None:
+            logger.warning(f"后台{name}注入最终失败（本轮已跳过，不影响回复）: {exc!r}")
+
+    task.add_done_callback(_on_done)
+
 
 @dataclass(frozen=True, slots=True)
 class CycleEnd:
@@ -347,12 +367,9 @@ class MaisakaReasoningEngine:
         injection_names = ("启发式记忆", "人物画像", "图片记忆")
         pending = set(injection_names)
         elapsed_by_name: Dict[str, float] = {}
+        timed_out_names: set[str] = set()
         if round_text is not None:
             self._runtime._update_stage_status("组织上下文", "正在准备：启发式记忆、人物画像、图片记忆", round_text=round_text)
-
-        # 超时后让后台调用继续跑完，否则它在写缓存前就被 cancel，下一轮又触发完整
-        # LLM 调用、又超时，形成「永远超时」的正反馈（实测超时率从 0% 升到 86%）。
-        _detached_tasks: set[asyncio.Task] = set()
 
         async def measure_injection(
             name: str,
@@ -361,7 +378,6 @@ class MaisakaReasoningEngine:
             timeout_seconds: Optional[float] = None,
         ) -> Any:
             started = time.perf_counter()
-            timed_out = False
             try:
                 if timeout_seconds is None:
                     return await build()
@@ -369,10 +385,11 @@ class MaisakaReasoningEngine:
                 try:
                     return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
                 except asyncio.TimeoutError:
-                    timed_out = True
                     # shield 只解除等待，不取消底层任务：让它在后台把缓存写完。
-                    _detached_tasks.add(task)
-                    task.add_done_callback(_detached_tasks.discard)
+                    # 必须登记到模块级集合并取回异常，否则局部集合随函数回收后
+                    # 任务异常会以 "Task exception was never retrieved" 泄漏。
+                    _track_detached_task(task, name=name)
+                    timed_out_names.add(name)
                     logger.info(
                         f"{self._runtime.log_prefix} {name}注入超时（>{timeout_seconds:.1f}s），"
                         "本轮跳过，后台继续完成以写入缓存"
@@ -380,15 +397,15 @@ class MaisakaReasoningEngine:
                     return fallback
             except asyncio.TimeoutError:
                 # 兼容 build() 内部自身抛出的超时
-                timed_out = True
+                timed_out_names.add(name)
                 logger.info(
                     f"{self._runtime.log_prefix} {name}注入超时（>{timeout_seconds:.1f}s），本轮跳过"
                 )
                 return fallback
             finally:
+                # 记录真实耗时：超时轮次也保留实际等待时间并由 timed_out 单列标记，
+                # 不要把字段改写成阈值本身——那会让统计看起来「恰好等于 3.00s」。
                 elapsed_by_name[name] = time.perf_counter() - started
-                if timed_out:
-                    elapsed_by_name[name] = float(timeout_seconds or 0.0)
                 pending.discard(name)
                 if pending and round_text is not None:
                     remaining = "、".join(item for item in injection_names if item in pending)
@@ -405,9 +422,20 @@ class MaisakaReasoningEngine:
         )
         if context_timings is None:
             details = "，".join(f"{name}={elapsed_by_name[name]:.2f}s" for name in injection_names)
+            if timed_out_names:
+                # 超时项耗时是「等到阈值就放手」的真实等待时间，单列标出以便区分
+                # 真慢与正常耗时，避免统计上看起来像恰好卡在阈值。
+                details += "（超时跳过：" + "、".join(sorted(timed_out_names)) + "）"
             logger.info(f"{self._runtime.log_prefix} 上下文参考准备完成: {details}")
         else:
             context_timings.update((name, elapsed_by_name[name]) for name in injection_names)
+            # 超时信息不进耗时字典：那里每项都按 float 格式化输出，混入非数值会炸掉
+            # 整条「上下文准备完成」日志。单独记一条。
+            if timed_out_names:
+                logger.info(
+                    f"{self._runtime.log_prefix} 注入超时跳过: "
+                    + "、".join(sorted(timed_out_names))
+                )
         if global_config.debug.save_maisaka_reasoning:
             # 在宿主注入边界记录实际结果，不改动记忆实现，也不把检索步骤伪装成模型调用。
             def save_memory_steps() -> None:
