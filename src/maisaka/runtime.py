@@ -101,6 +101,10 @@ CONTEXT_RESTORE_DAY_SECONDS = 24 * 60 * 60
 # 完整描述留给 tool_search 的结果返回，避免每轮白占 9.7k 字符。
 DEFERRED_TOOL_HINT_MAX_CHARS = 60
 
+# 回复器渲染进 prompt 的历史消息上限：_chat_history 窗口是 300 条，全量重放会让
+# replyer 每次多吃约 1.2 万字符，而它只输出几十个 token，属于纯输入浪费。
+REPLY_HISTORY_MAX_MESSAGES = 64
+
 
 def _short_tool_hint(description: str, max_chars: int) -> str:
     """把工具描述压成一句话提示：取首个自然断句，超长则截断。
@@ -330,30 +334,39 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         logger.info(f"{self.log_prefix} Maisaka 运行时已启动")
 
     async def build_reply_history(self) -> List[LLMContextMessage]:
-        """独立读取回复窗口，避免 Planner 裁切缩短回复器的聊天记录。"""
+        """构建回复器使用的聊天记录窗口。
+
+        Planner 裁切后不会缩短回复器的记录，但回复器也不需要看到整个 300 条窗口：
+        实测它中位要吃 270 条、约 132 分钟的历史，是 Planner（82 条）的 3.1 倍，
+        占 replyer prompt 的 89%，而输出中位只有 81 token。这里统一截到最近
+        REPLY_HISTORY_MAX_MESSAGES 条，够覆盖当前话题即可。
+        """
 
         if self._max_context_tokens is not None:
-            return [message for message in self._chat_history if isinstance(message, SessionBackedMessage)]
-
-        context_limit = max(1, int(self._max_context_size * 0.6))
-        recent_messages = await asyncio.to_thread(
-            find_messages,
-            session_id=self.session_id,
-            limit=context_limit,
-            limit_mode="latest",
-        )
-        recent_messages = select_messages_after_latest_clear_marker(recent_messages)
-        history: List[LLMContextMessage] = []
-        for message in recent_messages:
-            if message.is_notify:
-                continue
-            history_message = await self._reasoning_engine._build_history_message(
-                message,
-                source_kind=self._resolve_restored_message_source_kind(message),
+            history: List[LLMContextMessage] = [
+                message for message in self._chat_history if isinstance(message, SessionBackedMessage)
+            ]
+        else:
+            context_limit = max(1, int(self._max_context_size * 0.6))
+            recent_messages = await asyncio.to_thread(
+                find_messages,
+                session_id=self.session_id,
+                limit=context_limit,
+                limit_mode="latest",
             )
-            if history_message is not None:
-                history.append(history_message)
-        return history
+            recent_messages = select_messages_after_latest_clear_marker(recent_messages)
+            history = []
+            for message in recent_messages:
+                if message.is_notify:
+                    continue
+                history_message = await self._reasoning_engine._build_history_message(
+                    message,
+                    source_kind=self._resolve_restored_message_source_kind(message),
+                )
+                if history_message is not None:
+                    history.append(history_message)
+
+        return history[-REPLY_HISTORY_MAX_MESSAGES:]
 
     async def _restore_recent_context_from_db(self) -> None:
         """启动时从消息库恢复最近上下文，避免重启后丢失短期对话窗口。"""
