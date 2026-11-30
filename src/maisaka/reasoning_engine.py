@@ -105,6 +105,9 @@ if TYPE_CHECKING:
 logger = get_logger("maisaka_reasoning_engine")
 
 HISTORY_DEFERRED_TOOL_RESULT_NAMES = {"wait"}
+# 这些工具会改变发送或思考时序：同一批里出现时必须按顺序执行，不能与其它工具并发。
+# reply/wait/schedule 会直接发送消息、结束本轮或写入日程；tool_search 会即时改变后续工具是否可见。
+NON_CONCURRENT_TOOL_NAMES = frozenset({"reply", "wait", "schedule", "tool_search"})
 TOOL_RESULT_MEDIA_TYPES = {"image", "audio", "resource_link", "resource", "binary"}
 STOP_AFTER_EXECUTION_PAUSE_REASON = "stop_after_execution"
 
@@ -2213,29 +2216,75 @@ class MaisakaReasoningEngine:
             for tool_spec in await self._runtime._tool_registry.list_tools(availability_context)
         }
         total_tool_count = len(tool_calls)
+        # 同一批里的只读工具（联网查询、记忆检索、读文件等）互相独立，并发执行以缩短串行等待；
+        # 只要出现 reply/wait/schedule/tool_search 就退回逐个执行，保证发送与暂停时序不被打破。
+        concurrent_batch = (
+            total_tool_count > 1
+            and not reply_pause
+            and not any(tool_call.func_name in NON_CONCURRENT_TOOL_NAMES for tool_call in tool_calls)
+        )
+        prepared: list[tuple[ToolCall, ToolInvocation, bool, float]] = []
+        results: list[Optional[ToolExecutionResult]] = [None] * total_tool_count
+        started_at_by_index: list[float] = [0.0] * total_tool_count
+        ended_at_by_index: list[float] = [0.0] * total_tool_count
         for tool_index, tool_call in enumerate(tool_calls, start=1):
             self._log_tool_call_source(tool_call, stage=f"Planner {tool_index}/{total_tool_count}")
             invocation = self._build_tool_invocation(tool_call, latest_thought)
+            is_unexpanded_tool = not self._runtime.is_action_tool_currently_available(invocation.tool_name)
+            prepared.append((tool_call, invocation, is_unexpanded_tool, time.time()))
+
+        if concurrent_batch:
+            self._runtime._update_stage_status(
+                "工具执行 · 并发",
+                f"同时执行 {total_tool_count} 个查询工具",
+            )
+
+            async def run_concurrently(index: int) -> None:
+                _, invocation, _, _ = prepared[index]
+                started_at_by_index[index] = time.time()
+                try:
+                    results[index] = await self._runtime._tool_registry.invoke(invocation, execution_context)
+                except Exception as exc:
+                    # 并发下单个工具异常不能带走整批，其余回执仍要写回。
+                    logger.exception(f"{self._runtime.log_prefix} 并发工具执行异常: 工具={invocation.tool_name}")
+                    results[index] = ToolExecutionResult(
+                        tool_name=invocation.tool_name, success=False,
+                        error_message=f"工具执行异常：{type(exc).__name__}: {exc}",
+                    )
+                ended_at_by_index[index] = time.time()
+
+            await asyncio.gather(*(run_concurrently(index) for index in range(total_tool_count)))
+
+        for tool_index, (tool_call, invocation, is_unexpanded_tool, tool_started_at) in enumerate(prepared, start=1):
             self._runtime._update_stage_status(
                 f"工具执行 · {invocation.tool_name}",
                 f"第 {tool_index}/{total_tool_count} 个工具",
             )
-            tool_started_at = time.time()
-            is_unexpanded_tool = not self._runtime.is_action_tool_currently_available(invocation.tool_name)
-            if reply_pause:
-                # 同批调用都必须有回执，但回复要求结束后不能再执行其余工具。
+            if not concurrent_batch:
+                tool_started_at = time.time()
+                if reply_pause:
+                    # 同批调用都必须有回执，但回复要求结束后不能再执行其余工具。
+                    result = ToolExecutionResult(
+                        tool_name=invocation.tool_name, success=False,
+                        error_message=f"未执行：前面的 reply 已选择 after_reply={reply_pause}。",
+                    )
+                elif self.passive_replyer_enabled and invocation.tool_name == "reply":
+                    result = ToolExecutionResult(
+                        tool_name="reply", success=False,
+                        error_message="被动式 replyer 不调用 reply；决定发言时请直接输出回复指导，不要调用工具。",
+                    )
+                else:
+                    result = await self._runtime._tool_registry.invoke(invocation, execution_context)
+                ended_at_by_index[tool_index - 1] = time.time()
+                started_at_by_index[tool_index - 1] = tool_started_at
+            result = results[tool_index - 1] if concurrent_batch else result
+            if concurrent_batch:
+                tool_started_at = started_at_by_index[tool_index - 1] or tool_started_at
+            if result is None:
                 result = ToolExecutionResult(
-                    tool_name=invocation.tool_name, success=False,
-                    error_message=f"未执行：前面的 reply 已选择 after_reply={reply_pause}。",
+                    tool_name=invocation.tool_name, success=False, error_message="工具未返回结果。",
                 )
-            elif self.passive_replyer_enabled and invocation.tool_name == "reply":
-                result = ToolExecutionResult(
-                    tool_name="reply", success=False,
-                    error_message="被动式 replyer 不调用 reply；决定发言时请直接输出回复指导，不要调用工具。",
-                )
-            else:
-                result = await self._runtime._tool_registry.invoke(invocation, execution_context)
-            tool_ended_at = time.time()
+            tool_ended_at = ended_at_by_index[tool_index - 1] or time.time()
             if invocation.tool_name != "wait":
                 self._runtime._reset_consecutive_wait_count(f"tool:{invocation.tool_name}")
             if result.success and invocation.tool_name == "reply" and not self.passive_replyer_enabled:
