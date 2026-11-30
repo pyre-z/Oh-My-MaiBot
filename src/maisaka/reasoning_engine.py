@@ -121,10 +121,11 @@ COMPACTION_MIN_INTERVAL_SECONDS = 60.0
 # 上下文水位达到上限的这个比例时开始提前压缩，把 18s 的摘要开销挪到回复空档。
 # 条数模式下需要更晚才触发：预热太早的话，预压覆盖不到撞线时的裁切范围，白压一次。
 PREFETCH_TRIGGER_RATIO = 0.95
-# 注入段在回复关键路径上，慢就整段跳过本轮：实测人物画像 P90=5.8s、最大 22.5s，
-# 中位却只有 0.03s，说明是间歇性长尾，不值得为它拖慢大多数回复。
+# 注入段在回复关键路径上，慢就跳过本轮，但不能 cancel 底层调用（见 measure_injection）。
+# 启发式记忆正常路径含一次 LLM 生成 + 一次 embedding 搜索，实测健康值 4.5~4.8s，
+# 所以阈值必须高于它，否则每轮都超时、缓存永远写不进去。
 INJECTION_TIMEOUT_PERSON_PROFILE = 3.0
-INJECTION_TIMEOUT_HEURISTIC_MEMORY = 3.0
+INJECTION_TIMEOUT_HEURISTIC_MEMORY = 8.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +350,10 @@ class MaisakaReasoningEngine:
         if round_text is not None:
             self._runtime._update_stage_status("组织上下文", "正在准备：启发式记忆、人物画像、图片记忆", round_text=round_text)
 
+        # 超时后让后台调用继续跑完，否则它在写缓存前就被 cancel，下一轮又触发完整
+        # LLM 调用、又超时，形成「永远超时」的正反馈（实测超时率从 0% 升到 86%）。
+        _detached_tasks: set[asyncio.Task] = set()
+
         async def measure_injection(
             name: str,
             build: Callable[[], Awaitable[Any]],
@@ -360,10 +365,22 @@ class MaisakaReasoningEngine:
             try:
                 if timeout_seconds is None:
                     return await build()
-                return await asyncio.wait_for(build(), timeout=timeout_seconds)
+                task = asyncio.ensure_future(build())
+                try:
+                    return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
+                except asyncio.TimeoutError:
+                    timed_out = True
+                    # shield 只解除等待，不取消底层任务：让它在后台把缓存写完。
+                    _detached_tasks.add(task)
+                    task.add_done_callback(_detached_tasks.discard)
+                    logger.info(
+                        f"{self._runtime.log_prefix} {name}注入超时（>{timeout_seconds:.1f}s），"
+                        "本轮跳过，后台继续完成以写入缓存"
+                    )
+                    return fallback
             except asyncio.TimeoutError:
+                # 兼容 build() 内部自身抛出的超时
                 timed_out = True
-                # 注入段在回复关键路径上：慢就跳过本轮，绝不能让 Planner 干等。
                 logger.info(
                     f"{self._runtime.log_prefix} {name}注入超时（>{timeout_seconds:.1f}s），本轮跳过"
                 )
