@@ -8,6 +8,7 @@ from html import escape
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 
 import asyncio
+import hashlib
 import difflib
 import json
 import time
@@ -77,7 +78,12 @@ from src.maisaka.context.messages import (
     WaitCompletedMessage,
     contains_complex_message,
 )
-from src.maisaka.context.post_processor import process_chat_history_after_cycle
+from src.maisaka.context.post_processor import (
+    MIN_RETAINED_CHAT_MESSAGES,
+    TRIM_TARGET_RATIO,
+    _compute_trim_boundary,
+    process_chat_history_after_cycle,
+)
 from src.maisaka.context.history import (
     build_prefixed_message_sequence,
     build_session_message_visible_text,
@@ -90,6 +96,7 @@ from src.maisaka.memory.heuristic_injector import heuristic_memory_injector
 from src.maisaka.memory.image_injector import image_memory_injector
 from src.maisaka.monitor.tool_media import build_tool_result_images
 from src.maisaka.context.compaction import ContextSummaryMessage, build_context_summary
+from src.maisaka.context.compaction import PlannerRequestSnapshot
 from src.maisaka.monitor.events import (
     emit_flow_step,
     emit_planner_snapshot,
@@ -110,6 +117,10 @@ HISTORY_DEFERRED_TOOL_RESULT_NAMES = {"wait"}
 NON_CONCURRENT_TOOL_NAMES = frozenset({"reply", "wait", "schedule", "tool_search"})
 TOOL_RESULT_MEDIA_TYPES = {"image", "audio", "resource_link", "resource", "binary"}
 STOP_AFTER_EXECUTION_PAUSE_REASON = "stop_after_execution"
+# 同一批次两次预压之间的最小间隔，避免短时间内反复请求模型压同一段前缀。
+COMPACTION_MIN_INTERVAL_SECONDS = 60.0
+# 上下文水位达到上限的这个比例时开始提前压缩，把 18s 的摘要开销挪到回复空档。
+PREFETCH_TRIGGER_RATIO = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +179,13 @@ class MaisakaReasoningEngine:
         self._active_logical_turn_id: str | None = None
 
         self._turn_passive_replyer: Optional[bool] = None
+
+        # 预压摘要：key 为批次指纹，value 为 (摘要, 该摘要覆盖的消息标识集合)。
+        self._prefetched_compaction: dict[str, tuple[ContextSummaryMessage, set[str]]] = {}
+        self._prefetch_task: Optional[asyncio.Task] = None
+        # 防抖：同一轮内不重复预压，且两次预压之间至少间隔 COMPACTION_MIN_INTERVAL_SECONDS。
+        self._last_compaction_at: float = 0.0
+        self._last_compaction_fingerprint: str = ""
 
     @property
     def passive_replyer_enabled(self) -> bool:
@@ -1413,6 +1431,166 @@ class MaisakaReasoningEngine:
         self._runtime._log_cycle_completed(cycle_detail, timer_strings)
         return cycle_detail
 
+    @staticmethod
+    def _compaction_batch_fingerprint(messages: list[LLMContextMessage]) -> str:
+        """按「将被裁掉的那批消息」算一个稳定指纹，用于防抖与预压命中判定。"""
+
+        digest = hashlib.sha1()
+        for message in messages:
+            digest.update(message.__class__.__name__.encode("utf-8", "replace"))
+            digest.update(b"\x00")
+            digest.update(str(getattr(message, "timestamp", "")).encode("utf-8", "replace"))
+            digest.update(b"\x00")
+            digest.update(message.processed_plain_text.encode("utf-8", "replace"))
+            digest.update(b"\x1f")
+        return digest.hexdigest()
+
+    @staticmethod
+    def _message_compaction_key(message: LLMContextMessage) -> str:
+        """单条消息的稳定标识：预压批次与真裁切批次边界可能不同，需按条比对。"""
+
+        return "|".join(
+            (
+                message.__class__.__name__,
+                str(getattr(message, "timestamp", "")),
+                message.processed_plain_text,
+            )
+        )
+
+    def _take_prefetched_compaction(
+        self, messages: list[LLMContextMessage]
+    ) -> Optional["ContextSummaryMessage"]:
+        """取出覆盖这批消息的预压摘要；没有可用预压结果时返回 None。"""
+
+        if not messages or not self._prefetched_compaction:
+            return None
+        needed = {self._message_compaction_key(m) for m in messages}
+        for fingerprint, (summary, covered) in list(self._prefetched_compaction.items()):
+            if needed <= covered:
+                # 预压覆盖了本次要裁的全部消息，直接复用，并清掉这份预压结果。
+                self._prefetched_compaction.pop(fingerprint, None)
+                return summary
+        return None
+
+    def _schedule_prefetch_compaction(
+        self,
+        *,
+        planner_snapshot: "PlannerRequestSnapshot",
+        previous_summary: Optional["ContextSummaryMessage"],
+        recent_messages: list[LLMContextMessage],
+    ) -> None:
+        """在回复结束后后台预生成摘要，撞线时直接取用，避免下一轮等压缩。
+
+        只预压「确实会被裁掉的前缀」：用纯计算拿到裁切边界，不真删。
+        """
+
+        if self._prefetch_task is not None and not self._prefetch_task.done():
+            # 上一批还在压：本批等下一轮再评估，避免堆积并发请求。
+            return
+        history = list(self._runtime._chat_history)
+        if len(history) < 2:
+            return
+        max_tokens = self._runtime._max_context_tokens
+        # 预压只在 token 模式有意义：条数模式下裁切本身不产生额外模型调用成本。
+        if max_tokens is None:
+            return
+        # _compute_trim_boundary 的 target_context_count 是「保留多少条上下文」，
+        # 不是 token 数。token 模式下按条数估算：保留最近若干条，其余进预压批次。
+        history_count = sum(1 for message in history if message.count_in_context)
+        target_count = max(MIN_RETAINED_CHAT_MESSAGES, int(history_count * TRIM_TARGET_RATIO))
+        try:
+            boundary = _compute_trim_boundary(
+                history,
+                target_context_count=target_count,
+                pending_call_ids=self._runtime._get_pending_wait_tool_call_ids(),
+            )
+        except Exception:
+            logger.exception(f"{self._runtime.log_prefix} 预压边界计算失败，跳过本次预压")
+            return
+        if boundary <= 0:
+            return
+        batch = [m for m in history[:boundary] if not isinstance(m, ContextSummaryMessage)]
+        if not batch:
+            return
+        fingerprint = self._compaction_batch_fingerprint(batch)
+        if fingerprint in self._prefetched_compaction:
+            return
+        # 防抖：同一批次不重复压，且两次预压之间至少间隔 COMPACTION_MIN_INTERVAL_SECONDS。
+        now = time.time()
+        if fingerprint == self._last_compaction_fingerprint and now - self._last_compaction_at < COMPACTION_MIN_INTERVAL_SECONDS:
+            return
+        self._prefetch_task = asyncio.create_task(
+            self._run_prefetch_compaction(
+                fingerprint=fingerprint,
+                batch=batch,
+                planner_snapshot=planner_snapshot,
+                previous_summary=previous_summary,
+                recent_messages=recent_messages,
+            ),
+            name=f"maisaka-prefetch-compaction-{self._runtime.session_id}",
+        )
+
+    async def _run_prefetch_compaction(
+        self,
+        *,
+        fingerprint: str,
+        batch: list[LLMContextMessage],
+        planner_snapshot: "PlannerRequestSnapshot",
+        previous_summary: Optional["ContextSummaryMessage"],
+        recent_messages: list[LLMContextMessage],
+    ) -> None:
+        """后台压缩任务；任何失败都只记录日志，不影响对话流程。"""
+
+        started_at = time.time()
+        try:
+            summary = await build_context_summary(
+                batch,
+                planner_snapshot=planner_snapshot,
+                previous_summary=previous_summary,
+                recent_messages=recent_messages,
+                session_id=self._runtime.session_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(f"{self._runtime.log_prefix} 预压摘要失败，撞线时将退回同步压缩", exc_info=True)
+            return
+        self._last_compaction_at = time.time()
+        self._last_compaction_fingerprint = fingerprint
+        # 只保留一份预压结果：摘要始终基于最新一批前缀，旧的不再有用。
+        covered = {self._message_compaction_key(message) for message in batch}
+        self._prefetched_compaction = {fingerprint: (summary, covered)}
+        logger.info(
+            f"{self._runtime.log_prefix} 预压摘要完成: 批次={len(batch)} 条 "
+            f"耗时={time.time() - started_at:.2f}s 摘要字符={len(summary.content)}"
+        )
+
+    def _maybe_schedule_prefetch_compaction(self) -> None:
+        """按当前 token 水位决定是否提前压缩：接近阈值就趁空档先压好。
+
+        压缩摘要只在「真撞线要裁切」时才有用，所以等水位进入预热区间再压，
+        避免每轮都无谓地调一次模型。
+        """
+
+        max_tokens = self._runtime._max_context_tokens
+        if max_tokens is None:
+            return
+        prompt_tokens = self._runtime._chat_loop_service.last_planner_prompt_tokens
+        if prompt_tokens < max_tokens * PREFETCH_TRIGGER_RATIO:
+            return
+        planner_snapshot = self._runtime._chat_loop_service.planner_request_snapshot
+        if planner_snapshot is None:
+            return
+        history = list(self._runtime._chat_history)
+        previous_summary = next(
+            (m for m in reversed(history) if isinstance(m, ContextSummaryMessage)), None
+        )
+        self._schedule_prefetch_compaction(
+            planner_snapshot=planner_snapshot,
+            previous_summary=previous_summary,
+            recent_messages=[m for m in history if not isinstance(m, ContextSummaryMessage)],
+        )
+
     async def _post_process_chat_history_after_cycle(
         self,
         cycle_detail: CycleDetail,
@@ -1431,6 +1609,9 @@ class MaisakaReasoningEngine:
             consume_references=consume_references,
         )
         if process_result.changed_count <= 0:
+            # 本轮回合没触发裁切，说明水位在往阈值爬：趁空档提前压好下一批摘要。
+            if enable_compaction:
+                self._maybe_schedule_prefetch_compaction()
             return
 
         trimmed_chat_count = sum(message.count_in_context for message in process_result.removed_messages)
@@ -1440,23 +1621,32 @@ class MaisakaReasoningEngine:
             if planner_snapshot is None:
                 # 冷启动或上次摘要提交后必须先完成一次 Planner 请求，才能复用真实前缀。
                 return
-            summary_started_at = time.time()
             previous_summary = next(
                 (message for message in reversed(original_history) if isinstance(message, ContextSummaryMessage)), None
             )
             summary: ContextSummaryMessage | None = None
-            try:
-                summary = await build_context_summary(
-                    process_result.removed_messages,
-                    planner_snapshot=planner_snapshot,
-                    previous_summary=previous_summary,
-                    recent_messages=[message for message in final_history if not isinstance(message, ContextSummaryMessage)],
-                    session_id=self._runtime.session_id,
+            # 提前压缩已经按同一批 removed_messages 备好摘要时直接复用，不再额外请求一次模型。
+            prefetched = self._take_prefetched_compaction(process_result.removed_messages)
+            if prefetched is not None:
+                summary = prefetched
+                logger.info(
+                    f"{self._runtime.log_prefix} 上下文压缩命中预压摘要: "
+                    f"压缩={trimmed_chat_count} 摘要字符={len(summary.content)}"
                 )
-            except Exception:
-                logger.exception(f"{self._runtime.log_prefix} 上下文压缩失败，将直接裁切本批旧原文，不再重试本批内容")
-            finally:
-                cycle_detail.time_records["context_compaction"] = time.time() - summary_started_at
+            else:
+                summary_started_at = time.time()
+                try:
+                    summary = await build_context_summary(
+                        process_result.removed_messages,
+                        planner_snapshot=planner_snapshot,
+                        previous_summary=previous_summary,
+                        recent_messages=[message for message in final_history if not isinstance(message, ContextSummaryMessage)],
+                        session_id=self._runtime.session_id,
+                    )
+                except Exception:
+                    logger.exception(f"{self._runtime.log_prefix} 上下文压缩失败，将直接裁切本批旧原文，不再重试本批内容")
+                finally:
+                    cycle_detail.time_records["context_compaction"] = time.time() - summary_started_at
             # /clear 或其他异步操作可能在模型请求期间改变历史，禁止用旧快照覆盖新状态。
             if len(self._runtime._chat_history) != len(original_history) or any(
                 current is not original

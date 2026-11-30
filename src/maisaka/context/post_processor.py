@@ -110,17 +110,20 @@ def _normalize_history_structure(
     )
 
 
-def _trim_history_to_context_target(
+def _compute_trim_boundary(
     chat_history: list[LLMContextMessage],
     *,
     target_context_count: int,
     pending_call_ids: Optional[Set[str]] = None,
-) -> list[LLMContextMessage]:
-    """选择连续历史前缀，保留最近五条真实聊天消息、最近用户回合和未完成的工具调用。"""
+) -> int:
+    """纯计算裁切边界：返回需要丢弃的前缀长度，不修改传入历史。
+
+    提前压缩要在真裁切之前试算「将要被丢掉哪一批」，必须能重复调用而不产生副作用。
+    """
 
     remaining_count = sum(message.count_in_context for message in chat_history)
     if remaining_count <= target_context_count:
-        return []
+        return 0
 
     turn_indexes: Dict[str, List[int]] = {}
     tool_turn_ids = _collect_tool_turn_ids(chat_history)
@@ -172,6 +175,24 @@ def _trim_history_to_context_target(
         if remaining_count <= target_context_count:
             break
 
+    return boundary
+
+
+def _trim_history_to_context_target(
+    chat_history: list[LLMContextMessage],
+    *,
+    target_context_count: int,
+    pending_call_ids: Optional[Set[str]] = None,
+) -> list[LLMContextMessage]:
+    """选择连续历史前缀，保留最近五条真实聊天消息、最近用户回合和未完成的工具调用。"""
+
+    boundary = _compute_trim_boundary(
+        chat_history,
+        target_context_count=target_context_count,
+        pending_call_ids=pending_call_ids,
+    )
+    if boundary <= 0:
+        return []
     removed_messages = [message for message in chat_history[:boundary] if not isinstance(message, ContextSummaryMessage)]
     chat_history[:boundary] = [message for message in chat_history[:boundary] if isinstance(message, ContextSummaryMessage)]
     return removed_messages
