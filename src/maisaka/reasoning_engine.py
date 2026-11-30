@@ -121,6 +121,10 @@ COMPACTION_MIN_INTERVAL_SECONDS = 60.0
 # 上下文水位达到上限的这个比例时开始提前压缩，把 18s 的摘要开销挪到回复空档。
 # 条数模式下需要更晚才触发：预热太早的话，预压覆盖不到撞线时的裁切范围，白压一次。
 PREFETCH_TRIGGER_RATIO = 0.95
+# 注入段在回复关键路径上，慢就整段跳过本轮：实测人物画像 P90=5.8s、最大 22.5s，
+# 中位却只有 0.03s，说明是间歇性长尾，不值得为它拖慢大多数回复。
+INJECTION_TIMEOUT_PERSON_PROFILE = 3.0
+INJECTION_TIMEOUT_HEURISTIC_MEMORY = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,21 +349,42 @@ class MaisakaReasoningEngine:
         if round_text is not None:
             self._runtime._update_stage_status("组织上下文", "正在准备：启发式记忆、人物画像、图片记忆", round_text=round_text)
 
-        async def measure_injection(name: str, build: Callable[[], Awaitable[Any]]) -> Any:
+        async def measure_injection(
+            name: str,
+            build: Callable[[], Awaitable[Any]],
+            fallback: Any,
+            timeout_seconds: Optional[float] = None,
+        ) -> Any:
             started = time.perf_counter()
+            timed_out = False
             try:
-                return await build()
+                if timeout_seconds is None:
+                    return await build()
+                return await asyncio.wait_for(build(), timeout=timeout_seconds)
+            except asyncio.TimeoutError:
+                timed_out = True
+                # 注入段在回复关键路径上：慢就跳过本轮，绝不能让 Planner 干等。
+                logger.info(
+                    f"{self._runtime.log_prefix} {name}注入超时（>{timeout_seconds:.1f}s），本轮跳过"
+                )
+                return fallback
             finally:
                 elapsed_by_name[name] = time.perf_counter() - started
+                if timed_out:
+                    elapsed_by_name[name] = float(timeout_seconds or 0.0)
                 pending.discard(name)
                 if pending and round_text is not None:
                     remaining = "、".join(item for item in injection_names if item in pending)
                     self._runtime._update_stage_status("组织上下文", f"正在等待：{remaining}", round_text=round_text)
 
         heuristic_memory_message, profile_messages, image_memory_message = await asyncio.gather(
-            measure_injection("启发式记忆", build_heuristic_memory_message),
-            measure_injection("人物画像", build_profile_messages),
-            measure_injection("图片记忆", build_image_memory_message),
+            measure_injection(
+                "启发式记忆", build_heuristic_memory_message, "", INJECTION_TIMEOUT_HEURISTIC_MEMORY
+            ),
+            measure_injection(
+                "人物画像", build_profile_messages, [], INJECTION_TIMEOUT_PERSON_PROFILE
+            ),
+            measure_injection("图片记忆", build_image_memory_message, ""),
         )
         if context_timings is None:
             details = "，".join(f"{name}={elapsed_by_name[name]:.2f}s" for name in injection_names)

@@ -15,6 +15,10 @@ async def test_context_status_tracks_parallel_injections(monkeypatch: pytest.Mon
     started = asyncio.Event()
     release_profile = asyncio.Event()
 
+    # 本测试验证「等待中」状态文案，需要 profile 挂住；把超时放大避免被超时逻辑打断。
+    monkeypatch.setattr(reasoning_engine, "INJECTION_TIMEOUT_PERSON_PROFILE", 30.0)
+    monkeypatch.setattr(reasoning_engine, "INJECTION_TIMEOUT_HEURISTIC_MEMORY", 30.0)
+
     async def memory(**kwargs):
         return "记忆"
 
