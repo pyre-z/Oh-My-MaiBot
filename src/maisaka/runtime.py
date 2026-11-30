@@ -97,6 +97,34 @@ CONTEXT_RESTORE_SHORT_OFFLINE_SECONDS = 30 * 60
 CONTEXT_RESTORE_LONG_SLEEP_SECONDS = 6 * 60 * 60
 CONTEXT_RESTORE_DAY_SECONDS = 24 * 60 * 60
 
+# deferred tools 提示里每个工具最多留多少字符：只保留识别用途所需的首句，
+# 完整描述留给 tool_search 的结果返回，避免每轮白占 9.7k 字符。
+DEFERRED_TOOL_HINT_MAX_CHARS = 60
+
+
+def _short_tool_hint(description: str, max_chars: int) -> str:
+    """把工具描述压成一句话提示：取首个自然断句，超长则截断。
+
+    只用于 deferred tools 目录，完整描述由 tool_search 返回。
+    """
+
+    raw = str(description or "").strip()
+    if not raw:
+        return ""
+    # 描述常写成「一句话概述\n用途：…」，换行本身就是最可靠的分句边界，
+    # 先把首行拿出来再判断是否还需要按标点或长度截断。
+    first_line = raw.splitlines()[0].strip()
+    text = " ".join(first_line.split())
+    if not text:
+        return ""
+    for sep in ("。", "；", "！", "？", ". ", "; "):
+        index = text.find(sep)
+        if 0 <= index < max_chars:
+            return text[:index].strip()
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars].rstrip() + "…"
+
 
 class PlannerInterruptController:
     """维护当前可打断的 Planner 请求；同一次请求只打断一次。"""
@@ -1505,7 +1533,14 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         ]
 
     def build_deferred_tools_reminder(self) -> str:
-        """构造供 planner 使用的 deferred tools 提示消息。"""
+        """构造供 planner 使用的 deferred tools 提示消息。
+
+        这里只给「工具名 + 首句提示」而不是完整描述：实测 47 个 deferred 工具的
+        全量描述占 <system-reminder> 9.7k 字符，是 planner 单次 prompt 的 30%，
+        而它们此刻并不可直接调用，只为提示「可以 tool_search 找什么」。
+        tool_search 检索读的是内存里的 spec.description（tool_discovery.search_tool_specs），
+        不依赖这段文本，所以裁剪描述不影响发现能力。
+        """
 
         # 工具定义在搜索结果中加载，目录不随激活改变。
         deferred_tool_specs = list(self.deferred_tool_specs_by_name.values())
@@ -1515,15 +1550,16 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
         tool_lines: list[str] = []
         for index, tool_spec in enumerate(deferred_tool_specs, start=1):
             tool_name = tool_spec.name.strip()
-            tool_description = tool_spec.description.strip()
-            if tool_description:
-                tool_lines.append(f"{index}. {tool_name}: {tool_description}")
+            hint = _short_tool_hint(tool_spec.description, DEFERRED_TOOL_HINT_MAX_CHARS)
+            if hint:
+                tool_lines.append(f"{index}. {tool_name}：{hint}")
             else:
                 tool_lines.append(f"{index}. {tool_name}")
 
         reminder_lines = [
             "<system-reminder>",
-            "以下工具当前未直接暴露给你，但可以通过 tool_search 工具发现并在后续轮次中使用：",
+            "以下工具当前未直接暴露给你，但可以通过 tool_search 工具发现并在后续轮次中使用"
+            "（此处只给一句话提示，完整说明在 tool_search 结果里）：",
             *tool_lines,
             "",
             "如需其中某个工具，请先调用 tool_search。tool_search 只负责发现工具，不直接执行。",
