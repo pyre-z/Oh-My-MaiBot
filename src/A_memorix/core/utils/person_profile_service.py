@@ -1135,8 +1135,13 @@ class PersonProfileService:
         ttl_seconds: float = 6 * 3600,
         force_refresh: bool = False,
         source_note: str = "",
+        allow_stale: bool = False,
     ) -> Dict[str, Any]:
-        """查询或刷新人物画像。"""
+        """查询或刷新人物画像。
+
+        allow_stale=True 时，快照即使过期也直接返回旧内容，重建留给后台队列，
+        避免注入链路为一次 10–22s 的 LLM 证据分类阻塞当轮回复。
+        """
         pid = str(person_id or "").strip()
         if not pid and person_keyword:
             pid = self.resolve_person_id(person_keyword, metadata_store=self.metadata_store)
@@ -1148,7 +1153,8 @@ class PersonProfileService:
             }
 
         latest = self.metadata_store.get_latest_person_profile_snapshot(pid)
-        if not force_refresh and not self._is_snapshot_stale(latest, ttl_seconds):
+        stale = self._is_snapshot_stale(latest, ttl_seconds)
+        if not force_refresh and (not stale or (allow_stale and latest)):
             aliases, primary_name = self.get_person_aliases(pid)
             payload = {
                 "success": True,

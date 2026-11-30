@@ -97,6 +97,7 @@ class MemoryProfileAdminService(KernelServiceBase):
         limit: int = 10,
         force_refresh: bool = False,
         source_note: str,
+        defer_refresh_to_background: bool = True,
     ) -> Dict[str, Any]:
         assert self.metadata_store is not None
         assert self.person_profile_service is not None
@@ -109,14 +110,26 @@ class MemoryProfileAdminService(KernelServiceBase):
 
         dirty_request = self.metadata_store.get_person_profile_refresh_request(pid) if pid else None
         should_force_refresh = bool(force_refresh)
+        dirty_status = (
+            str(dirty_request.get("status", "") or "").strip().lower() if isinstance(dirty_request, dict) else ""
+        )
+        # 脏队列命中时默认不在读取路径上同步重建：全量重建要跑一次 LLM 证据分类（实测 10–22s），
+        # 会直接堵住回复流程。此时先返回旧快照，刷新交给后台队列；只有显式要求实时或
+        # 调用方声明必须等新结果（defer_refresh_to_background=False）时才强制重建。
+        defer_refresh = bool(defer_refresh_to_background)
         if (
             pid
             and feedback_cfg_profile_refresh_enabled()
             and feedback_cfg_profile_force_refresh_on_read()
-            and isinstance(dirty_request, dict)
-            and str(dirty_request.get("status", "") or "").strip().lower() in {"pending", "running", "failed"}
+            and not defer_refresh
+            and dirty_status in {"pending", "running", "failed"}
         ):
             should_force_refresh = True
+        if dirty_status in {"pending", "running", "failed"} and defer_refresh:
+            # 已有待处理刷新时不要重复入队：enqueue 会重置 requested_at 与 retry_count，
+            # 反复重置会让失败重试永不退避。只补一条"读取时发现脏数据"的原因标记。
+            if not self._has_pending_person_profile_refresh(pid):
+                self._enqueue_person_profile_refresh(pid, reason=f"deferred_read:{source_note}")
 
         profile = await self.person_profile_service.query_person_profile(
             person_id=pid,
@@ -124,10 +137,19 @@ class MemoryProfileAdminService(KernelServiceBase):
             top_k=max(1, int(limit or 10)),
             force_refresh=should_force_refresh,
             source_note=source_note,
+            allow_stale=defer_refresh,
         )
         payload = profile if isinstance(profile, dict) else {"success": False, "error": "invalid profile payload"}
         if dirty_request:
             payload["feedback_refresh_request"] = dirty_request
+        # 只有本次返回的确实是一份过期快照时，才把重建排进后台队列，避免画像长期停在旧内容。
+        # 已有 pending/running 刷新时不能再入队：enqueue 会重置 requested_at 与 retry_count，
+        # 让失败重试永不退避。
+        served_stale = defer_refresh and bool(payload.get("success")) and payload.get("from_cache") is True
+        if served_stale and pid and not dirty_request and not self._has_pending_person_profile_refresh(pid):
+            latest_expires = payload.get("expires_at")
+            if latest_expires is not None and float(latest_expires) <= time.time():
+                self._enqueue_person_profile_refresh(pid, reason=f"stale_read:{source_note}")
         if should_force_refresh and dirty_request and not bool(payload.get("success")):
             payload.setdefault("error", "feedback_refresh_failed")
             payload["feedback_refresh_failed"] = True
@@ -205,6 +227,8 @@ class MemoryProfileAdminService(KernelServiceBase):
             person_id=person_id,
             limit=max(4, int(limit or 10)),
             source_note="sdk_memory_kernel.get_person_profile",
+            # 注入链路按轮次调用，不能为一次画像重建等 10–22s；脏数据交给后台队列。
+            defer_refresh_to_background=True,
         )
         return self._build_person_profile_response(profile, requested_person_id=person_id, limit=limit)
 
@@ -253,6 +277,8 @@ class MemoryProfileAdminService(KernelServiceBase):
                 limit=max(1, int(kwargs.get("limit", kwargs.get("top_k", 12)) or 12)),
                 force_refresh=bool(kwargs.get("force_refresh", False)),
                 source_note="sdk_memory_kernel.memory_profile_admin.query",
+                # 显式查询可要求实时结果；默认与注入一致走后台刷新，避免工具调用堵住回复。
+                defer_refresh_to_background=not bool(kwargs.get("wait_for_refresh", False)),
             )
             if not isinstance(profile, dict):
                 return {"success": False, "error": "invalid profile payload"}

@@ -226,6 +226,8 @@ async def build_person_profile_injection_messages(
                 person_id=candidate.person_id,
                 limit=PROFILE_QUERY_LIMIT,
                 context_text=context_text,
+                # 每轮注入都在回复关键路径上：用现有快照，重建交给后台队列，避免等 10–22s。
+                wait_for_refresh=False,
             )
         except Exception as exc:
             logger.debug(f"查询人物画像注入内容失败: person_id={candidate.person_id!r} err={exc}")
