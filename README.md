@@ -12,14 +12,14 @@
   <!-- Hero -->
   <picture><source media="(prefers-color-scheme: dark)" srcset="depends-data/readme/hero-night.svg"><img src="depends-data/readme/hero-day.svg" alt="麦麦 MaiBot：致力于了解你，用真人的方式聊天的数字生命" width="100%"></picture>
 
-  <p><strong>Oh-My-MaiBot</strong> &middot; 基于上游 MaiBot v1.4.8 &middot; WebUI 1.10.8</p>
+  <p><strong>Oh-My-MaiBot</strong> &middot; 基于上游 MaiBot v1.4.9 &middot; WebUI 1.10.9</p>
 
   <!-- Badges Row -->
   <p>
-    <img src="https://img.shields.io/badge/Python-3.13-8fd6a0?style=flat-square&labelColor=5a544a" alt="Python Version">
-    <img src="https://img.shields.io/github/license/pyre-z/Oh-My-MaiBot?label=License&color=8fd6a0&style=flat-square&labelColor=5a544a" alt="License">
-    <img src="https://img.shields.io/badge/upstream-MaiBot%20v1.4.8-f08a5d?style=flat-square&labelColor=5a544a" alt="Upstream">
-    <img src="https://img.shields.io/badge/base-GPL--3.0%20fork-ffd84a?style=flat-square&labelColor=5a544a" alt="Fork">
+    <img src="https://img.shields.io/badge/Python-3.13-8fd6a0?style=flat-square&labelColor=5a544a&logo=python&logoColor=8fd6a0" alt="Python Version">
+    <img src="https://img.shields.io/github/license/pyre-z/Oh-My-MaiBot?label=License&color=8fd6a0&style=flat-square&labelColor=5a544a&logo=gnu&logoColor=8fd6a0" alt="License">
+    <img src="https://img.shields.io/badge/upstream-MaiBot%20v1.4.9-f08a5d?style=flat-square&labelColor=5a544a&logo=github&logoColor=f08a5d" alt="Upstream">
+    <img src="https://img.shields.io/badge/base-GPL--3.0%20fork-ffd84a?style=flat-square&labelColor=5a544a&logo=git&logoColor=ffd84a" alt="Fork">
   </p>
 
   <!-- Quick links -->
@@ -38,8 +38,8 @@
 
 - **上游仓库**：<https://github.com/Mai-with-u/MaiBot>
 - **上游文档**：<https://docs.maibot.chat>（安装、配置、插件、使用均以上游文档为准）
-- **同步基线**：MaiBot **v1.4.8** / WebUI **1.10.8**
-- **本 fork 改动**：见下方[相比上游的改动](#-相比上游的改动)，完整清单以 `git log --oneline upstream/main..main` 为准
+- **同步基线**：MaiBot **v1.4.9** / WebUI **1.10.9**
+- **本 fork 改动**：见下方[相比上游的改动](#-相比上游的改动)，完整清单以 `git log --oneline origin/main..main` 为准
 
 > Issue 与 PR 请优先提交上游；本仓库只维护自己需要的改动。
 
@@ -54,7 +54,7 @@ docker compose build core      # 构建 oh-my-maibot:<上游版本>-fork.N
 docker compose create core && docker start core
 ```
 
-- 镜像标签格式 `<上游版本>-fork.N`（当前 `oh-my-maibot:1.4.8-fork.0`），避免与上游同号误判。
+- 镜像标签格式 `<上游版本>-fork.N`（当前 `oh-my-maibot:1.4.9-fork.0`），避免与上游同号误判。
 - WebUI 默认只绑 `127.0.0.1:18001`，对外请自行反代。
 - **前端源码改动后需单独重建**：`docker-compose.override.yml` 把宿主机 `dashboard/dist` 挂进容器，
   `docker compose build core` 不会重编前端。改 `dashboard/` 后要执行：
@@ -63,6 +63,11 @@ docker compose create core && docker start core
 cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，只在本地生成
 ```
 
+- `dashboard/dist` 必须与后端期望的 WebUI 版本一致（`maibot-dashboard` 包版本）。升级后若页面弹出
+  **「WebUI 版本过低」**，先确认服务端给的是新版：`docker exec maim-bot-core python -c "import importlib.metadata as m; print(m.version('maibot-dashboard'))"`。
+  服务端版本正确时属浏览器缓存，`Ctrl + Shift + R` 硬刷新即可——`assets/*.js` 带 `immutable`
+  缓存头，旧标签页会一直跑旧 JS。
+
 ## 🔧 相比上游的改动
 
 ### 1. 本地部署适配
@@ -70,8 +75,8 @@ cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，�
 - `Dockerfile` 内置 `ffmpeg` / `ffprobe`，动图抽帧等能力开箱可用。
 - `docker-compose.yml` 改为本地 `build` 镜像、端口只绑 `127.0.0.1`、默认不启动内置 NapCat（由外部 QQ 适配器接入）；
   按 1.4.2 起的入口校验补齐 `data/MaiMBot-host:/MaiMBot/host`、`data/MaiMBot-bots:/MaiMBot/bots` 两个持久化挂载。
-- `docker-compose.override.yml` 用宿主机构建出的 `dashboard/dist` 覆盖镜像内预构建产物，便于改前端。
-- 镜像标签使用 `<上游版本>-fork.N`，例如 `oh-my-maibot:1.4.8-fork.0`。
+- `docker-compose.override.yml` 用宿主机构建出的 `dashboard/dist` 覆盖镜像内预构建产物（`MAIBOT_WEBUI_USE_LOCAL_DASHBOARD=1`），便于改前端。
+- 镜像标签使用 `<上游版本>-fork.N`，例如 `oh-my-maibot:1.4.9-fork.0`。
 
 ### 2. 多模态能力进内核（不再依赖插件）
 
@@ -87,6 +92,8 @@ cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，�
 - 用「多帧图片」而不是直接送视频：视觉模型对视频通常按约 1 fps 采样，多帧图没有采样损耗，也不依赖 ffmpeg 的编码路径。
 - 抽帧铺白底 PNG，避免透明区域被描述成「黑色背景」。
 - 生效位置：图片描述、表情包描述与双维度标签打标、图片记忆入库（入库前转 PNG 首帧封面）。
+- 1.4.9 起上游把表情识别抽成共用的 `analyze_emoji_bytes()`（注册与上传走同一条路），
+  动图多帧逻辑移入该方法，因此**表情包注册与后台上传两条路径都支持动图**。
 - 配置在 `visual` 节：`enable_animation_understanding`（默认 `true`）、`animation_max_frames`（默认 `6`，范围 2–16）、
   `animation_max_side`（默认 `512`，范围 128–1024）。
 - 配套提示词 `prompts/{zh-CN,en-US,ja-JP}/animation_description.prompt`。
@@ -121,24 +128,48 @@ cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，�
 - `dashboard` 侧放开外链资源（`img` / `font` / `style` 允许 `https:`），`connect-src` 按插件声明的 `network`
   白名单收紧；未声明时回落 `connect-src 'none'`。
 - 只接受 `https` 源，禁止裸通配符；`network` 条目数上限 8（`webui_schema.py` 的 fork 自有约束）。
+- 1.4.9 起上游把自定义页改成 SPA 路由 + 按 `document_revision` 缓存快照；fork 的 CSP 白名单作为参数
+  透传给这条新链路，避免切页整页刷新时丢失限制。
 
-### 7. 其他
+### 7. 与上游行为刻意不同的两处
+
+这两处不是 bug，而是为了让已有的线上配置与响应时间维持在预期水平，**有意保留旧行为**。
+每次合并上游都要复核是否被 `auto-merge` 覆盖（详见「合并上游新版本」）。
+
+| 位置 | 上游做法 | fork 做法 | 原因 |
+| --- | --- | --- | --- |
+| `src/maisaka/scenes/group/scheduling.py` 的 `group_view_probability()` | 1.4.9 起 `frequency ** 2` | 保持线性 `min(1, max(0, frequency))` | 规则组的频率是按线性概率手工调的。平方会把 `0.5` 压成 25%、`0.1` 压成 1%、`0.001` 压成 0.0001%，等于升级后静默哑火。 |
+| `src/maisaka/memory/heuristic_injector.py` | 1.4.9 起用 `refresh_lock` 串行排队 | 同步「查在途 → 占位」，在途时直接跳过（无锁） | 注入在回复关键路径上。排队会把「超时就跳过」退化成连续超时；锁在多调用场景下还会死锁。 |
+
+`test_view_frequency.py::test_group_view_probability_stays_linear` 锁住线性语义，改回平方会立即失败。
+
+### 8. 其他
 
 - SnowLuma 适配器使用统一数据目录（插件 4.5.2 及以上）。
 
 ## ⬆️ 合并上游新版本
 
 ```bash
-git fetch upstream --tags
+git fetch origin --tags                 # 本仓库 origin 指向上游 Mai-with-u/MaiBot
 git merge vX.Y.Z --no-commit --no-ff     # 先看冲突量再决定
 uv lock                                  # 同步 pyproject 变更
-docker compose build core                # 有 dashboard 变更时再重编前端
+cd dashboard && pnpm install && pnpm build   # 有 dashboard 变更时必须重编前端
+docker compose build core                # 再打包镜像
 ```
 
 经验要点：
 
-- 冲突通常只有 `requirements.txt`（本 fork 已删，直接 `rm`）与 `webui_schema.py`（保留 `network` 字段）。
+- **合并后先跑「两处必查」**：`group_view_probability` 必须仍是线性、`heuristic_injector.py` 里
+  `grep -c refresh_lock` 必须为 0。这两处被 auto-merge 悄悄覆盖过就会改变线上行为。
+- 冲突通常集中在 `requirements.txt`（本 fork 已删，`git rm` 即可）、`webui_schema.py`（保留 `network` 字段）、
+  `emoji_manager.py` / `image_manager.py`（动图逻辑）、`reasoning_engine.py`（并发批次）、
+  `heuristic_injector.py`（去锁）、`dashboard/src/components/plugin-custom-page.tsx`（CSP 透传）。
 - 上游改动数据库 schema 时，**先在备份副本上演练迁移**再动线上；`PRAGMA user_version` 可查主库版本。
+- ⚠️ **跑测试会生成 `data/MaiBot.db` 并把它迁到最新 schema**。切回旧版本跑测试会报
+  「数据库版本高于代码内注册的最新迁移版本，已拒绝继续启动」，一批测试假失败。做升级前后的
+  失败比对前，先把这个文件移走。
+- 判断某个测试失败是不是升级引入的，别凭印象：`git stash` 回旧版本跑同一批，再用 `comm -23` 求差集。
+  缺宿主上下文、prompt 路径不存在导致的失败属环境噪音，升级前后都有。
 - 主要冲突面：`gemini_client.py`、`official_configs.py`、`emoji_manager.py`、`image_manager.py`、`utils_model.py`、
   `llm_service.py`、`plugin_runtime/runner/runner_main.py`、`plugin_runtime/host/supervisor.py`、`common/logger.py`、
   `dashboard/src/lib/plugin-*.ts`、`Dockerfile`、`docker-compose.yml`。
@@ -152,33 +183,7 @@ docker compose build core                # 有 dashboard 变更时再重编前�
 - **[部署教程](https://docs.maibot.chat/manual/)**
 - **[麦麦启动器](https://github.com/Mai-with-u/MaiBotOneKey/releases/)**（Windows / macOS 一键包，面向上游源码，本 fork 不适用）
 
-## 👥 贡献者
-
-上游项目的贡献者，本 fork 的全部改动均基于他们的工作：
-
-<a href="https://github.com/MaiM-with-u/MaiBot/graphs/contributors">
-  <img alt="contributors" src="https://contrib.rocks/image?repo=MaiM-with-u/MaiBot" />
-</a>
-
-## 🤝 开源项目友链
-
-- **[AstrBot](https://github.com/AstrBotDevs/AstrBot)**：优秀的 LLM Agent 项目。
-- **[Pallas-Bot](https://github.com/PallasBot/Pallas-Bot)**：以防你不知道牛牛又开始更新了。
-
-## 🙏 特别致谢
-
-- **[萨卡班甲鱼](https://en.wikipedia.org/wiki/Sacabambaspis)**：千石可乐很喜欢的生物。
-- **[略nd](https://space.bilibili.com/1344099355)**：为麦麦绘制早期的精美人设。
-- **[NapCat](https://github.com/NapNeko/NapCatQQ)**：现代化的基于 NTQQ 的 Bot 协议实现。
-
-## ⭐ Star History
-
-上游仓库的 Star 趋势：
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://status.maibot.top/card/stars.svg?theme=night">
-  <img src="https://status.maibot.top/card/stars.svg" alt="Star 趋势" width="100%">
-</picture>
+---
 
 ## ⚠️ 注意事项 & License
 
