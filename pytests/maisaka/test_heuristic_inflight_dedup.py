@@ -34,7 +34,8 @@ def injector(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(module.global_config.a_memorix, "integration", cfg, raising=False)
 
-    session = SimpleNamespace(session_id="s1", user_id="u1")
+    # 私聊会话：1.4.9 起 injector 会读 is_group_session / group_id 分流群聊与私聊的召回路径。
+    session = SimpleNamespace(session_id="s1", user_id="u1", is_group_session=False, group_id=None)
     monkeypatch.setattr(module.chat_manager, "get_existing_session_by_session_id", lambda _sid: session)
     monkeypatch.setattr(module, "count_messages", lambda session_id: 100)
     monkeypatch.setattr(

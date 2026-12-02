@@ -1,5 +1,6 @@
 """验证同一批工具调用里只读工具并发、顺序敏感工具仍串行。"""
 
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import asyncio
@@ -12,6 +13,11 @@ from src.maisaka.reasoning_engine import (
     NON_CONCURRENT_TOOL_NAMES,
     MaisakaReasoningEngine,
 )
+
+
+def _fake_state() -> Any:
+    """1.4.9 起引擎会读 state.response.private_screen 判断是否私聊屏显。"""
+    return SimpleNamespace(response=None)
 
 
 class _FakeRegistry:
@@ -122,7 +128,7 @@ async def test_readonly_tools_run_concurrently() -> None:
     ]
 
     started = asyncio.get_running_loop().time()
-    should_pause, _, summaries, monitor = await engine._handle_tool_calls(calls, "思考", object(), object())
+    should_pause, _, summaries, monitor = await engine._handle_tool_calls(calls, "思考", object(), _fake_state())
     elapsed = asyncio.get_running_loop().time() - started
 
     assert should_pause is False
@@ -144,7 +150,7 @@ async def test_batch_with_reply_stays_sequential() -> None:
         ToolCall(call_id="c2", func_name="reply", args={"chat_anlyze": "回复"}),
     ]
 
-    await engine._handle_tool_calls(calls, "思考", object(), object())
+    await engine._handle_tool_calls(calls, "思考", object(), _fake_state())
 
     assert registry.max_concurrency == 1, "含 reply 的批次不能并发"
     assert [kind for kind, _n, _c in registry.events][:2] == ["start", "end"]
@@ -167,6 +173,6 @@ async def test_concurrent_failure_does_not_abort_batch() -> None:
         ToolCall(call_id="c2", func_name="query_memory", args={}),
     ]
 
-    _pause, _reason, _summaries, monitor = await engine._handle_tool_calls(calls, "思考", object(), object())
+    _pause, _reason, _summaries, monitor = await engine._handle_tool_calls(calls, "思考", object(), _fake_state())
 
     assert [item["success"] for item in monitor] == [False, True], "单个工具异常不能让整批失效"

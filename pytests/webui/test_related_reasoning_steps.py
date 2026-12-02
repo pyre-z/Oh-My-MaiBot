@@ -101,7 +101,7 @@ async def test_memory_steps_record_actual_host_injections(monkeypatch):
     runtime = SimpleNamespace(session_id="chat", log_prefix="test")
     engine = MaisakaReasoningEngine(runtime)
     injected = await engine._build_planner_injected_user_messages(
-        profile_message=None, source_messages=[], deferred_tools_reminder="",
+        profile_message=None, source_messages=[],
     )
     assert injected == ["recalled memory", "person profile"]
     assert [record["category"] for record in saved] == ["memory_heuristic", "memory_profile", "memory_image"]
