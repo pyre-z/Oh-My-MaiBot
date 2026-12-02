@@ -9,7 +9,7 @@ import pytest
 from src.maisaka.chat_loop_service import ChatResponse
 from src.maisaka.reasoning_engine import CycleEnd, CycleRuntimeState, MaisakaReasoningEngine, TurnStartContext
 from src.maisaka.runtime import MaisakaHeartFlowChatting
-from src.maisaka.scenes.group.scheduling import GroupTurnScheduler
+from src.maisaka.scenes.group.scheduling import GroupTurnScheduler, group_view_probability
 from src.maisaka.turn_trigger.gates import WaitTimeoutTrigger
 from src.maisaka.turn_trigger.view_frequency import mean_message_interval, predict_message_interval
 
@@ -20,6 +20,24 @@ def test_interval_uses_receive_order_and_two_context_means() -> None:
     assert predict_message_interval(10, 30) == 20
     assert predict_message_interval(10, None) == 10
     assert predict_message_interval(None, None) is None
+
+
+def test_group_view_probability_stays_linear() -> None:
+    """fork 刻意不跟上游的平方压缩：配置值必须等于实际查看概率。
+
+    上游 1.4.9 改为 `frequency ** 2`，会让既有的按频率细调的规则组
+    （0.1 / 0.2 / 0.001 一类）在升级后骤降两个数量级。这条测试锁住线性语义，
+    若有人把平方改回来会立即失败。
+    """
+
+    assert group_view_probability(0.5) == 0.5
+    assert group_view_probability(0.2) == 0.2
+    assert group_view_probability(0.001) == 0.001
+    # 边界仍然收敛
+    assert group_view_probability(1.0) == 1.0
+    assert group_view_probability(0.0) == 0.0
+    assert group_view_probability(-1.0) == 0.0
+    assert group_view_probability(2.0) == 1.0
 
 
 def make_scheduler() -> GroupTurnScheduler:
@@ -70,7 +88,9 @@ async def test_silence_samples_once_until_next_message(monkeypatch: pytest.Monke
     runtime._schedule_message_turn = Mock()
     monkeypatch.setattr(scheduler, "_context_interval", lambda: 10.0)
     monkeypatch.setattr("src.maisaka.scenes.group.scheduling.time.time", lambda: 120.0)
-    draw = Mock(return_value=0.3)
+    # 线性语义下阈值即频率本身：第一段 freq=0.32 用 draw=0.9 不放行，
+    # 第二段 freq=0.6 用 draw=0.3 放行，正好覆盖「不放行 → 放行」两态。
+    draw = Mock(side_effect=[0.9, 0.3])
     monkeypatch.setattr("src.maisaka.scenes.group.scheduling.random.random", draw)
 
     scheduler.observe_message()
@@ -164,7 +184,8 @@ def test_message_after_thinking_uses_current_frequency(monkeypatch: pytest.Monke
     runtime._last_processed_index = 0
     monkeypatch.setattr(scheduler, "_arm_silence_check", Mock())
     monkeypatch.setattr("src.maisaka.scenes.group.scheduling.filter_external_messages", lambda messages, **kw: messages)
-    draw = Mock(side_effect=[0.2, 0.1])
+    # 线性语义下阈值即 0.32：第一次抽签取 0.9 仍不放行，第二次 0.1 放行。
+    draw = Mock(side_effect=[0.9, 0.1])
     monkeypatch.setattr("src.maisaka.scenes.group.scheduling.random.random", draw)
 
     scheduler.start_planner_turn("first")
@@ -252,7 +273,7 @@ def test_debt_carries_across_wait_and_frequency_changes(monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize(
-    "frequency, draw, accepted", [(0.18, 0.0323, True), (0.18, 0.0324, False), (0, 0, False), (1, 0.99, True)]
+    "frequency, draw, accepted", [(0.18, 0.1799, True), (0.18, 0.18, False), (0, 0, False), (1, 0.99, True)]
 )
 @pytest.mark.asyncio
 async def test_wait_timeout_samples_current_frequency_once(

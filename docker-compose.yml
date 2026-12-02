@@ -33,6 +33,11 @@ services:
       - ./data/MaiMBot-bots:/MaiMBot/bots # 在 WebUI 中新建的 Bot
       # - site-packages:/usr/local/lib/python3.13/site-packages # 持久化Python包，需要时启用
     restart: always
+    # 内存安全带（2026-12-02）：实测峰值 2441M，给 3g 留约 23% 余量。
+    # 不设上限时单进程失控会吃满 7.8G 内存 + swap 拖垮整机。
+    # memswap = 2 × mem，与 /root/scripts/apply-container-memory-limits.sh 口径一致。
+    mem_limit: 3g
+    memswap_limit: 6g
     networks:
       - maim_bot
 

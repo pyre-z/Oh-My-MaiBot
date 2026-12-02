@@ -20,7 +20,12 @@ LOW_FREQUENCY_ROUND_LIMIT = 8
 
 
 def group_view_probability(frequency: float) -> float:
-    return min(1.0, max(0.0, frequency)) ** 2
+    """群聊查看概率。
+
+    上游 1.4.9 把这里改成 `frequency ** 2`，让配置值不再是实际概率（0.5 → 25%）。
+    本 fork 保留线性语义：配置值即实际查看概率，既有的按频率细调的规则组无需换算。
+    """
+    return min(1.0, max(0.0, frequency))
 
 
 class GroupTurnScheduler(MessageTurnScheduler):
