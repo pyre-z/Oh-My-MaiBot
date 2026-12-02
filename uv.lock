@@ -1093,7 +1093,7 @@ wheels = [
 
 [[package]]
 name = "maibot"
-version = "1.4.8"
+version = "1.4.9"
 source = { editable = "." }
 dependencies = [
     { name = "ahocorasick-rs" },
@@ -1173,7 +1173,7 @@ requires-dist = [
     { name = "jieba", specifier = ">=0.42.1" },
     { name = "json-repair", specifier = ">=0.60.1,<0.61" },
     { name = "jsonschema", specifier = ">=4.26.0,<5" },
-    { name = "maibot-dashboard", specifier = "==1.10.8" },
+    { name = "maibot-dashboard", specifier = "==1.10.9" },
     { name = "maibot-plugin-sdk", specifier = ">=2.23.0" },
     { name = "maim-message", specifier = "==0.6.8" },
     { name = "mcp", specifier = ">=1.28.1,<2" },
@@ -1220,11 +1220,11 @@ dev = [
 
 [[package]]
 name = "maibot-dashboard"
-version = "1.10.8"
+version = "1.10.9"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/9f/a4/1c6b0585c7817a2e4cf01f313328471ae85d924cefb7ebf57e158b3b04f8/maibot_dashboard-1.10.8.tar.gz", hash = "sha256:087a1bd0d4066c8b226aa6e97a475f22765f3e454735df5a61985cf59ee12cb4" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/c1/0d/217e70d38a025c2d0dce7c41d7e78b4e02c932acbcde8c06c97ee1e5216c/maibot_dashboard-1.10.9.tar.gz", hash = "sha256:010824bc3f3c03d5744fd6bfbe3e80aa89aff74ed2d3f77e969ff6abb859edee" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/b2/80/06983123ea6b21b995e50b26b2f3461e8ccf67a6596bca68702a2b231993/maibot_dashboard-1.10.8-py3-none-any.whl", hash = "sha256:a23e5a3254abef3ba54ae66c1c33fb5414585e6fe2a4d9e764e04e50f05acb63" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/3d/a3/ca3dc58ed664066b3db6b6fa96bd2c1af16fdbe343c592a91b52fa250ed6/maibot_dashboard-1.10.9-py3-none-any.whl", hash = "sha256:554dc09c83677ff1c55698dbc896091c9cf12d3da1c626b9cfa20d3caefc51b1" },
 ]
 
 [[package]]
