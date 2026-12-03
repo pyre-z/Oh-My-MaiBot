@@ -486,6 +486,15 @@ class ModelTaskConfig(ConfigBase):
     )
     """规划模型，决定麦麦的行动，需要有一定Agent能力的模型"""
 
+    creative: TaskConfig = Field(
+        default_factory=TaskConfig,
+        json_schema_extra={
+            "x-widget": "custom",
+            "advanced": True,
+        },
+    )
+    """创作模型配置，用于文学创作类写作任务，例如写日记、日志；留空时用 utils 模型"""
+
     memory: TaskConfig = Field(
         default_factory=TaskConfig,
         json_schema_extra={

@@ -49,6 +49,7 @@ DEFAULT_TASK_CONFIG_TEMPLATES: dict[str, dict[str, Any]] = {
         "hard_timeout": 180.0,
     },
     "learner": {"model_list": [], "max_tokens": 8192, "hard_timeout": 120.0},
+    "creative": {"model_list": [], "max_tokens": 8192, "temperature": 1, "selection_strategy": "random", "hard_timeout": 240.0},
     "fast_model": {"model_list": [], "max_tokens": 8192, "temperature": 0.3, "hard_timeout": 120.0},
     "vlm": {"model_list": [], "max_tokens": 8192, "hard_timeout": 240.0},
     "voice": {"model_list": [], "max_tokens": 8192, "hard_timeout": 120.0},
