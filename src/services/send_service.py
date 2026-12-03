@@ -216,6 +216,23 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return bool(value)
 
 
+def _resolve_platform_send_timeout_seconds() -> float:
+    """读取出站发送超时（秒）。0 表示不额外设超时，沿用底层驱动。
+
+    背景：网关侧 send_msg 卡住时，底层 RPC 硬超时是 30s，期间整条反应链
+    都在干等。设一个更短的软超时，超时即按「未送达」处理，让上层走兜底。
+    配置缺失或非法时退回 0（不启用），保证行为与改动前一致。
+    """
+
+    try:
+        from src.config.config import global_config
+
+        timeout = float(getattr(global_config.visual, "outbound_send_timeout_seconds", 0) or 0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+    return timeout if timeout > 0 else 0.0
+
+
 async def _invoke_send_hook(
     hook_name: str,
     message: SessionMessage,
@@ -678,6 +695,25 @@ async def _prepare_message_for_platform_io(
 
     if set_reply or not message.processed_plain_text:
         message.processed_plain_text = _build_processed_plain_text(message)
+
+    # 出站体积收敛：过大的表情/图片会让网关的 send_msg 卡到超时（实测 996KB 的 GIF
+    # 在 30s 硬超时上失败，同一条链路 34KB 的图 2s 内完成）。放在这里是因为所有
+    # 发送驱动（插件网关 / WebUI / 本地）都从本函数出站，改一处即可全覆盖。
+    try:
+        from src.services.outbound_media_shrink import (
+            resolve_outbound_shrink_max_bytes,
+            shrink_message_binary_components,
+        )
+
+        shrunk_count = shrink_message_binary_components(
+            message.raw_message.components,
+            resolve_outbound_shrink_max_bytes(),
+        )
+        if shrunk_count:
+            logger.debug(f"[SendService] 出站媒体压缩完成: {shrunk_count} 个组件")
+    except Exception as exc:  # noqa: BLE001 - 压缩只是优化，失败不能挡住发送
+        logger.warning(f"[SendService] 出站媒体压缩失败，按原图发送: {exc}")
+
     from src.files.service import disk_call, get_file_service
 
     # 所有出站驱动共用归属检查，包括 WebUI、本地驱动和转发节点。
@@ -917,11 +953,26 @@ async def _send_via_platform_io(
             reply_message_id=reply_message_id,
             reply_message=reply_message,
         )
-        delivery_batch = await platform_io_manager.send_message(
+        # 发送超时的兜底：网关侧卡住时不要让整条反应链干等到 RPC 硬超时（30s），
+        # 超时后按「未送达」返回 None，让上层（如 SmartPoke 的 emoji 档）走级联回退。
+        # 只在配置了正的秒数时启用；0 表示沿用底层驱动的超时。
+        send_timeout = _resolve_platform_send_timeout_seconds()
+        send_coro = platform_io_manager.send_message(
             message,
             route_key,
             metadata={"show_log": False},
         )
+        if send_timeout > 0:
+            try:
+                delivery_batch = await asyncio.wait_for(send_coro, timeout=send_timeout)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"[SendService] 发送超时（>{send_timeout:.0f}s），按未送达处理: "
+                    f"platform={route_key.platform} message_id={message.message_id}"
+                )
+                return None
+        else:
+            delivery_batch = await send_coro
     except Exception as exc:
         logger.error(f"[SendService] Platform IO 发送异常: {exc}", exc_info=True)
         return None

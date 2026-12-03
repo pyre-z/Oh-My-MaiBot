@@ -483,6 +483,48 @@ class VisualConfig(ConfigBase):
     )
     """大图的处理方式：压缩后继续用，或直接丢弃。"""
 
+    outbound_media_max_size_mb: float = Field(
+        default=0.25,
+        ge=0,
+        json_schema_extra={
+            "x-widget": "input",
+            "x-layout": "inline-right",
+            "x-input-width": "min(100%, 5.5rem)",
+            "x-row": "visual-image-compression",
+            "label": {
+                "zh_CN": "出站媒体大小上限(MB)",
+                "en_US": "Outbound media size limit (MB)",
+                "ja_JP": "送信メディアサイズ上限(MB)",
+            },
+        },
+    )
+    """发送前把超过该体积的表情/图片压到上限内；0 表示不压缩。
+
+    与「最大图片大小」不同：那一项针对**收到**的图片，本项针对**发出**的媒体。
+    过大的表情会让网关的 send_msg 卡到 RPC 硬超时（实测 996KB 的 GIF 在 30s
+    超时上失败，同一链路的 34KB 图 2s 内完成）。压缩保留原始 hash，不影响表情
+    使用统计与按 hash 回查文件。"""
+
+    outbound_send_timeout_seconds: float = Field(
+        default=0.0,
+        ge=0,
+        json_schema_extra={
+            "x-widget": "input",
+            "x-layout": "inline-right",
+            "x-input-width": "min(100%, 5.5rem)",
+            "x-row": "visual-image-compression",
+            "label": {
+                "zh_CN": "出站发送超时(秒)",
+                "en_US": "Outbound send timeout (s)",
+                "ja_JP": "送信タイムアウト(秒)",
+            },
+        },
+    )
+    """单条消息等待平台送达的上限秒数；超时按「未送达」处理，让上层走兜底。0 表示不额外限制。
+
+    典型场景：网关侧 send_msg 卡住时，底层 RPC 硬超时是 30s，整条反应链都在干等。
+    设成 8~12 秒可以更早释放，让 SmartPoke 之类有级联回退的上层换成回文字。"""
+
     image_cache_cleanup: ImageCacheCleanupConfig = Field(default_factory=ImageCacheCleanupConfig)
     """定期清理旧图片缓存，减少磁盘占用。"""
 
