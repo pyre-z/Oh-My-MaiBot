@@ -130,6 +130,19 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _pick_attr(obj: Any, camel: str, snake: str) -> Any:
+    """按 camelCase → snake_case 顺序取属性，缺失时返回空串。
+
+    SDK 1.x 的响应模型用 camelCase 命名（``protocolVersion``），2.x 统一改成
+    snake_case（``protocol_version``）且不再提供属性级别 alias，因此需要显式兼容。
+    """
+
+    value = getattr(obj, camel, None)
+    if value is None:
+        value = getattr(obj, snake, None)
+    return "" if value is None else value
+
+
 def _read_timeout_arg(seconds: float) -> Any:
     """按 MCP SDK 版本返回 ``ClientSession(read_timeout_seconds=...)`` 需要的类型。
 
@@ -243,7 +256,8 @@ class MCPConnection:
                 self.session = session
                 initialize_result = await session.initialize()
                 self.server_capabilities = initialize_result.capabilities
-                self.protocol_version = initialize_result.protocolVersion
+                # SDK 1.x 返回 camelCase 属性，2.x 改为 snake_case 字段名。
+                self.protocol_version = _pick_attr(initialize_result, "protocolVersion", "protocol_version")
 
                 await self._load_server_features()
                 ready.set_result(True)
@@ -611,6 +625,31 @@ class MCPConnection:
             self.server_capabilities is not None and getattr(self.server_capabilities, "resources", None) is not None
         )
 
+    async def _paginated_list(self, method_name: str, cursor: Optional[str]) -> Any:
+        """按 SDK 版本调用分页列表方法。
+
+        SDK 1.x 的签名是 ``list_tools(cursor=None)``；2.x 改为
+        ``list_tools(*, params=PaginatedRequestParams | None)``，直接传 cursor 会
+        ``TypeError: got an unexpected keyword argument 'cursor'``。
+
+        Args:
+            method_name: ``list_tools`` / ``list_prompts`` / ``list_resources`` /
+                ``list_resource_templates``。
+            cursor: 分页游标，首轮为 ``None``。
+
+        Returns:
+            Any: SDK 原始响应对象。
+        """
+
+        if self.session is None:
+            raise RuntimeError("MCP 会话未建立")
+
+        method = getattr(self.session, method_name)
+        if _MCP_USES_HTTPX2:
+            params = mcp_types.PaginatedRequestParams(cursor=cursor) if cursor else None
+            return await method(params=params)
+        return await method(cursor=cursor)
+
     async def _list_tools(self) -> list[Any]:
         """分页加载服务端暴露的全部工具。
 
@@ -624,9 +663,9 @@ class MCPConnection:
         tools: list[Any] = []
         cursor: Optional[str] = None
         while True:
-            result = await self.session.list_tools(cursor=cursor)
+            result = await self._paginated_list("list_tools", cursor)
             tools.extend(list(getattr(result, "tools", []) or []))
-            cursor = getattr(result, "nextCursor", None)
+            cursor = _pick_attr(result, "nextCursor", "next_cursor") or None
             if not cursor:
                 break
         return tools
@@ -644,9 +683,9 @@ class MCPConnection:
         prompts: list[Any] = []
         cursor: Optional[str] = None
         while True:
-            result = await self.session.list_prompts(cursor=cursor)
+            result = await self._paginated_list("list_prompts", cursor)
             prompts.extend(list(getattr(result, "prompts", []) or []))
-            cursor = getattr(result, "nextCursor", None)
+            cursor = _pick_attr(result, "nextCursor", "next_cursor") or None
             if not cursor:
                 break
         return prompts
@@ -664,9 +703,9 @@ class MCPConnection:
         resources: list[Any] = []
         cursor: Optional[str] = None
         while True:
-            result = await self.session.list_resources(cursor=cursor)
+            result = await self._paginated_list("list_resources", cursor)
             resources.extend(list(getattr(result, "resources", []) or []))
-            cursor = getattr(result, "nextCursor", None)
+            cursor = _pick_attr(result, "nextCursor", "next_cursor") or None
             if not cursor:
                 break
         return resources
@@ -684,9 +723,9 @@ class MCPConnection:
         resource_templates: list[Any] = []
         cursor: Optional[str] = None
         while True:
-            result = await self.session.list_resource_templates(cursor=cursor)
-            resource_templates.extend(list(getattr(result, "resourceTemplates", []) or []))
-            cursor = getattr(result, "nextCursor", None)
+            result = await self._paginated_list("list_resource_templates", cursor)
+            resource_templates.extend(list(_pick_attr(result, "resourceTemplates", "resource_templates") or []))
+            cursor = _pick_attr(result, "nextCursor", "next_cursor") or None
             if not cursor:
                 break
         return resource_templates

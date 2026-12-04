@@ -12,6 +12,20 @@ from typing import Any, Optional
 from src.core.tooling import ToolAnnotation, ToolContentItem, ToolIcon
 
 
+def _attr(raw_value: Any, camel: str, snake: str, default: Any = None) -> Any:
+    """读取 SDK 模型属性，兼容 1.x 的 camelCase 与 2.x 的 snake_case 命名。
+
+    MCP SDK 2.x 把响应模型字段统一改成 snake_case（``mime_type``），且不提供
+    属性级 alias。直接用 ``getattr(obj, "mimeType", "")`` 在 2.x 下会静默拿到
+    空串，导致图片/音频的 MIME 类型丢失这类隐性降级。
+    """
+
+    value = getattr(raw_value, camel, None)
+    if value is None:
+        value = getattr(raw_value, snake, None)
+    return default if value is None else value
+
+
 def _dump_model_metadata(raw_value: Any) -> dict[str, Any]:
     """提取任意 MCP 模型对象中的元数据字典。
 
@@ -42,7 +56,7 @@ def build_tool_icon(raw_icon: Any) -> ToolIcon:
     sizes = [str(item) for item in sizes_value] if isinstance(sizes_value, list) else []
     return ToolIcon(
         src=str(getattr(raw_icon, "src", "") or ""),
-        mime_type=str(getattr(raw_icon, "mimeType", "") or ""),
+        mime_type=str(_attr(raw_icon, "mimeType", "mime_type", "") or ""),
         sizes=sizes,
     )
 
@@ -65,10 +79,10 @@ def build_tool_annotation(raw_annotation: Any) -> Optional[ToolAnnotation]:
     priority_value = getattr(raw_annotation, "priority", None)
     priority = float(priority_value) if isinstance(priority_value, int | float) else None
     title = str(getattr(raw_annotation, "title", "") or "").strip()
-    read_only = getattr(raw_annotation, "readOnlyHint", None)
-    destructive = getattr(raw_annotation, "destructiveHint", None)
-    idempotent = getattr(raw_annotation, "idempotentHint", None)
-    open_world = getattr(raw_annotation, "openWorldHint", None)
+    read_only = _attr(raw_annotation, "readOnlyHint", "read_only_hint", None)
+    destructive = _attr(raw_annotation, "destructiveHint", "destructive_hint", None)
+    idempotent = _attr(raw_annotation, "idempotentHint", "idempotent_hint", None)
+    open_world = _attr(raw_annotation, "openWorldHint", "open_world_hint", None)
     metadata = _dump_model_metadata(raw_annotation)
 
     if (
@@ -121,7 +135,7 @@ def build_tool_content_item(raw_content: Any) -> ToolContentItem:
         return ToolContentItem(
             content_type="image",
             data=str(getattr(raw_content, "data", "") or ""),
-            mime_type=str(getattr(raw_content, "mimeType", "") or ""),
+            mime_type=str(_attr(raw_content, "mimeType", "mime_type", "") or ""),
             annotation=annotation,
             metadata=metadata,
         )
@@ -130,7 +144,7 @@ def build_tool_content_item(raw_content: Any) -> ToolContentItem:
         return ToolContentItem(
             content_type="audio",
             data=str(getattr(raw_content, "data", "") or ""),
-            mime_type=str(getattr(raw_content, "mimeType", "") or ""),
+            mime_type=str(_attr(raw_content, "mimeType", "mime_type", "") or ""),
             annotation=annotation,
             metadata=metadata,
         )
@@ -141,7 +155,7 @@ def build_tool_content_item(raw_content: Any) -> ToolContentItem:
             uri=str(getattr(raw_content, "uri", "") or ""),
             name=str(getattr(raw_content, "name", "") or ""),
             description=str(getattr(raw_content, "description", "") or ""),
-            mime_type=str(getattr(raw_content, "mimeType", "") or ""),
+            mime_type=str(_attr(raw_content, "mimeType", "mime_type", "") or ""),
             annotation=annotation,
             metadata=metadata,
         )
@@ -164,7 +178,7 @@ def build_tool_content_item(raw_content: Any) -> ToolContentItem:
         return ToolContentItem(
             content_type="binary",
             data=str(getattr(raw_content, "data", "") or ""),
-            mime_type=str(getattr(raw_content, "mimeType", "") or ""),
+            mime_type=str(_attr(raw_content, "mimeType", "mime_type", "") or ""),
             annotation=annotation,
             metadata=metadata,
         )
@@ -422,7 +436,7 @@ def build_resource_read_result(raw_result: Any, uri: str, server_name: str) -> M
                     content_type="resource",
                     text=str(getattr(raw_content, "text", "") or ""),
                     data=str(getattr(raw_content, "blob", "") or ""),
-                    mime_type=str(getattr(raw_content, "mimeType", "") or ""),
+                    mime_type=str(_attr(raw_content, "mimeType", "mime_type", "") or ""),
                     uri=str(getattr(raw_content, "uri", "") or uri),
                     annotation=None,
                     metadata=metadata,
