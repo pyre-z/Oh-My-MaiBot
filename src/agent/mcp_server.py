@@ -4,21 +4,42 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 
 from mcp import types
-from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+
+try:
+    # MCP SDK 2.x：ASGI 包装类迁到 streamable_http_manager。
+    from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
+except ImportError:  # pragma: no cover - 1.x 分支
+    # MCP SDK 1.x：该类位于 fastmcp.server。
+    from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 import asyncio
+import inspect
 import secrets
 import socket
 import uvicorn
 
 from src.core.tooling import ToolAvailabilityContext, ToolExecutionContext, ToolInvocation, ToolProvider, ToolRegistry
+
+
+def _supports_handler_kwargs() -> bool:
+    """判断当前 MCP SDK 是否采用 2.x 的「构造时注入处理器」接口。
+
+    MCP SDK 1.x 用 ``@server.list_tools()`` / ``@server.call_tool()`` 装饰器注册，
+    2.x 移除了这两个装饰器，改为在 ``Server(...)`` 构造时传入 ``on_list_tools`` /
+    ``on_call_tool`` 回调。这里按构造签名探测，避免依赖版本号字符串比较。
+    """
+
+    try:
+        return "on_list_tools" in inspect.signature(Server.__init__).parameters
+    except (TypeError, ValueError):  # pragma: no cover - 防御性分支
+        return False
 
 
 class ToolMCPServer:
@@ -39,15 +60,12 @@ class ToolMCPServer:
 
     async def start(self) -> Dict[str, Any]:
         provider = self.registry
-        server = Server("maibot-agent")
 
-        @server.list_tools()
-        async def list_tools() -> List[types.Tool]:
+        async def _list_tool_specs() -> List[types.Tool]:
             specs = await provider.list_tools(ToolAvailabilityContext(session_id=self.session_id))
             return [types.Tool(name=spec.name, description=spec.description, inputSchema=spec.parameters_schema) for spec in specs]
 
-        @server.call_tool()
-        async def call_tool(name: str, arguments: Dict[str, Any]) -> types.CallToolResult:
+        async def _invoke_tool(name: str, arguments: Dict[str, Any]) -> types.CallToolResult:
             result = await provider.invoke(
                 ToolInvocation(name, arguments), ToolExecutionContext(session_id=self.session_id),
             )
@@ -55,6 +73,36 @@ class ToolMCPServer:
             content.extend(types.ImageContent(type="image", data=item.data, mimeType=item.mime_type)
                            for item in result.content_items if item.content_type == "image")
             return types.CallToolResult(content=content, isError=not result.success)
+
+        if _supports_handler_kwargs():
+            # MCP SDK 2.x：处理器在构造时注入，签名统一为 (请求上下文, 请求参数)。
+            async def _on_list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
+                return types.ListToolsResult(tools=await _list_tool_specs())
+
+            async def _on_call_tool(_ctx: Any, params: Any) -> types.CallToolResult:
+                return await _invoke_tool(params.name, dict(params.arguments or {}))
+
+            server = Server(
+                "maibot-agent",
+                on_list_tools=_on_list_tools,
+                on_call_tool=_on_call_tool,
+            )
+        else:
+            # MCP SDK 1.x：装饰器注册，回调签名与 2.x 不同。
+            # 用 getattr 取装饰器，避免在 2.x 环境下被静态类型检查判为不存在属性。
+            server = Server("maibot-agent")
+            list_tools_decorator = getattr(server, "list_tools", None)
+            call_tool_decorator = getattr(server, "call_tool", None)
+            if list_tools_decorator is None or call_tool_decorator is None:
+                raise RuntimeError("当前 MCP SDK 既非 1.x 装饰器风格也非 2.x 回调风格，无法注册工具处理器")
+
+            @list_tools_decorator()
+            async def list_tools() -> List[types.Tool]:
+                return await _list_tool_specs()
+
+            @call_tool_decorator()
+            async def call_tool(name: str, arguments: Dict[str, Any]) -> types.CallToolResult:
+                return await _invoke_tool(name, arguments)
 
         sock = socket.socket()
         try:

@@ -48,7 +48,11 @@ try:
     except ImportError:
         from mcp import StdioServerParameters  # type: ignore[attr-defined]
 
-    from mcp.shared.exceptions import McpError
+    # MCP SDK 1.x 导出 McpError，2.x 更名为 MCPError（模块路径不变）。
+    try:
+        from mcp.shared.exceptions import McpError
+    except ImportError:  # pragma: no cover - 仅在 2.x 触发
+        from mcp.shared.exceptions import MCPError as McpError  # type: ignore[assignment]
 
     try:
         from .stdio_filter import tolerant_stdio_client
@@ -79,6 +83,33 @@ try:
         SSE_AVAILABLE = False
         sse_client = None  # type: ignore[assignment]
 
+    # SDK 2.x 的传输层基于 httpx2，1.x 基于 httpx。探测 SDK 接口形态而非仅看包是否存在，
+    # 避免环境里同时装着 httpx2（其可能是其它依赖）时误判。
+    try:
+        import httpx2 as _httpx2
+    except ImportError:
+        _httpx2 = None  # type: ignore[assignment]
+
+    def _detect_httpx2_api() -> bool:
+        """1.x 的 ``read_timeout_seconds`` 收 ``timedelta``，2.x 收 ``float``。"""
+
+        try:
+            hints = getattr(ClientSession.__init__, "__annotations__", {}) if ClientSession is not None else {}
+            hint = hints.get("read_timeout_seconds")
+            if hint is not None:
+                return "float" in str(hint)
+        except Exception:  # pragma: no cover - 探测失败时走兜底
+            pass
+        # 兜底：1.x 的 Server 有装饰器式 API，2.x 没有。
+        try:
+            from mcp.server.lowlevel import Server as _Srv
+
+            return not hasattr(_Srv, "list_tools")
+        except Exception:  # pragma: no cover
+            return False
+
+    _MCP_USES_HTTPX2 = _httpx2 is not None and _detect_httpx2_api()
+
     MCP_AVAILABLE = True
 except ImportError:
     MCP_AVAILABLE = False
@@ -92,9 +123,37 @@ except ImportError:
     sse_client = None  # type: ignore[assignment]
     tolerant_stdio_client = None  # type: ignore[assignment]
     McpError = Exception  # type: ignore[assignment,misc]
+    _httpx2 = None  # type: ignore[assignment]
+    _MCP_USES_HTTPX2 = False
 
 
 logger = logging.getLogger(__name__)
+
+
+def _read_timeout_arg(seconds: float) -> Any:
+    """按 MCP SDK 版本返回 ``ClientSession(read_timeout_seconds=...)`` 需要的类型。
+
+    SDK 1.x 期望 ``datetime.timedelta``，2.x 改为 ``float`` 秒；两者混用会在
+    首次请求时抛出 ``TypeError: unsupported operand type(s) for +``。
+    """
+
+    return float(seconds) if _MCP_USES_HTTPX2 else timedelta(seconds=seconds)
+
+
+def _http_client_backend() -> tuple[Any, Any]:
+    """返回构建 MCP 传输 HTTP 客户端所需的 (AsyncClient 类, Timeout 工厂)。
+
+    MCP SDK 2.x 改用 ``httpx2``，且其传输层只接受 ``httpx2.AsyncClient``；
+    1.x 使用 ``httpx``。判断依据是 SDK 接口形态（见 ``_detect_httpx2_api``），
+    而不是本机是否装了 httpx2，避免 1.x 环境误用。
+
+    Returns:
+        tuple[Any, Any]: ``(AsyncClient, Timeout)``。
+    """
+
+    if _MCP_USES_HTTPX2 and _httpx2 is not None:
+        return _httpx2.AsyncClient, _httpx2.Timeout
+    return httpx.AsyncClient, httpx.Timeout
 
 
 class MCPConnection:
@@ -131,7 +190,7 @@ class MCPConnection:
         self.protocol_version: str = ""
         self.last_error: str = ""
 
-        self._http_client: Optional[httpx.AsyncClient] = None
+        self._http_client: Optional[Any] = None
         self._session_id_getter: Optional[Callable[[], str | None]] = None
         self._exit_stack = AsyncExitStack()
         self._lifecycle_task: Optional[asyncio.Task[None]] = None
@@ -261,7 +320,8 @@ class MCPConnection:
             raise ValueError(f"MCP 服务器 '{self.config.name}' 缺少 Streamable HTTP url 配置")
 
         if STREAMABLE_HTTP_USES_LEGACY_CLIENT:
-            read_stream, write_stream, session_id_getter = await self._exit_stack.enter_async_context(
+            # 仅保留给极老版本 SDK 的兼容分支（无 streamable_http_client 时才走这里）。
+            streams = await self._exit_stack.enter_async_context(
                 streamable_http_client(
                     url=self.config.url,
                     headers=self.config.build_http_headers(),
@@ -273,14 +333,18 @@ class MCPConnection:
             )
         else:
             self._http_client = await self._exit_stack.enter_async_context(self._build_http_client())
-            read_stream, write_stream, session_id_getter = await self._exit_stack.enter_async_context(
+            streams = await self._exit_stack.enter_async_context(
                 streamable_http_client(
                     url=self.config.url,
                     http_client=self._http_client,
                     terminate_on_close=True,
                 )
             )
-        self._session_id_getter = session_id_getter
+
+        # SDK 2.x 只返回 (read_stream, write_stream)；1.x 还会返回 session_id 取值器。
+        read_stream, write_stream = streams[0], streams[1]
+        if len(streams) > 2:
+            self._session_id_getter = streams[2]
         return read_stream, write_stream
 
     async def _connect_sse(self) -> tuple[Any, Any]:
@@ -309,34 +373,40 @@ class MCPConnection:
     def _build_http_client(
         self,
         headers: dict[str, str] | None = None,
-        timeout: httpx.Timeout | None = None,
-        auth: httpx.Auth | None = None,
-    ) -> httpx.AsyncClient:
-        """构建 httpx 客户端。
+        timeout: Any | None = None,
+        auth: Any | None = None,
+    ) -> Any:
+        """构建 HTTP 客户端。
+
+        MCP SDK 2.x 的传输层改用 ``httpx2``，会把它自己的 ``httpx2.AsyncClient``
+        直接传给本工厂；此时必须原样使用该库的类型，否则 SDK 内部调用会因
+        API 不兼容而失败。1.x 仍使用 ``httpx``。
 
         Args:
             headers: 合并到配置请求头的额外请求头。
-            timeout: 覆盖的 httpx 超时配置。
+            timeout: 覆盖的超时配置。
             auth: 附加认证。
 
         Returns:
-            httpx.AsyncClient: 预配置的异步 HTTP 客户端。
+            Any: 预配置的异步 HTTP 客户端。
         """
 
         del auth
         merged_headers = self.config.build_http_headers()
         if headers:
             merged_headers.update(headers)
-        return httpx.AsyncClient(
+
+        client_cls, timeout_factory = _http_client_backend()
+        effective_timeout = timeout or timeout_factory(
+            connect=self.config.http_timeout_seconds,
+            read=self.config.read_timeout_seconds,
+            write=self.config.http_timeout_seconds,
+            pool=self.config.http_timeout_seconds,
+        )
+        return client_cls(
             verify=get_shared_ssl_context(),
             headers=merged_headers,
-            timeout=timeout
-            or httpx.Timeout(
-                connect=self.config.http_timeout_seconds,
-                read=self.config.read_timeout_seconds,
-                write=self.config.http_timeout_seconds,
-                pool=self.config.http_timeout_seconds,
-            ),
+            timeout=effective_timeout,
         )
 
     async def _create_client_session(self, read_stream: Any, write_stream: Any) -> Any:
@@ -380,7 +450,7 @@ class MCPConnection:
             ClientSession(
                 read_stream,
                 write_stream,
-                read_timeout_seconds=timedelta(seconds=self.config.read_timeout_seconds),
+                read_timeout_seconds=_read_timeout_arg(self.config.read_timeout_seconds),
                 sampling_callback=cast(Optional["SamplingFnT"], sampling_callback),
                 elicitation_callback=cast(Optional["ElicitationFnT"], elicitation_callback),
                 list_roots_callback=cast(Optional["ListRootsFnT"], list_roots_callback),
@@ -644,7 +714,7 @@ class MCPConnection:
             result = await self.session.call_tool(
                 tool_name,
                 arguments=arguments,
-                read_timeout_seconds=timedelta(seconds=self.config.read_timeout_seconds),
+                read_timeout_seconds=_read_timeout_arg(self.config.read_timeout_seconds),
             )
         except Exception as exc:
             return ToolExecutionResult(
