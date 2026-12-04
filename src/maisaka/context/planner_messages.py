@@ -128,7 +128,9 @@ def build_planner_user_prefix_from_session_message(
     """
 
     user_info = message.message_info.user_info
-    user_name = user_info.user_nickname or user_info.user_id
+    # 群名片优先：不同账号的 QQ 昵称可能重名（群里出现过多只同名「小鲸鱼」），
+    # 只有群名片能区分「谁在这个群里说话」。与 runtime/history/compaction 三处口径保持一致。
+    user_name = user_info.user_cardname or user_info.user_nickname or user_info.user_id
     return build_planner_prefix(
         timestamp=message.timestamp,
         user_name=user_name,

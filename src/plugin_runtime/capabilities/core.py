@@ -299,7 +299,9 @@ class RuntimeCoreCapabilityMixin:
                 user = message.message_info.user_info
                 prefix = build_planner_prefix(
                     timestamp=message.timestamp,
-                    user_name=user.user_nickname,
+                    # 群名片优先：QQ 昵称可能重名，跨账号时只有群名片能区分发送者。
+                    user_name=user.user_cardname or user.user_nickname or user.user_id,
+                    group_card=user.user_cardname or "",
                     message_id=message.message_id,
                 )
                 context_message = SessionBackedMessage.from_session_message(
