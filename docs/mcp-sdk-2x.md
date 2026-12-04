@@ -16,10 +16,14 @@ MCP SDK 2.x 对 1.x 有四处不兼容改动，且都属于"静默破裂"——�
 | 传输层 HTTP 客户端 | `httpx.AsyncClient` | `httpx2.AsyncClient` | SDK 内部调用类型不匹配 |
 | `McpError` | `mcp.shared.exceptions.McpError` | 同模块改名 `MCPError` | `ImportError` |
 | `StreamableHTTPASGIApp` | `mcp.server.fastmcp.server` | `mcp.server.streamable_http_manager` | `ImportError` |
+| `InitializeResult.protocolVersion` | `protocolVersion` | `protocol_version` | **AttributeError，所有服务器连接失败** |
+| `ClientSession.list_*(cursor=)` | `cursor=` 关键字 | `params=PaginatedRequestParams` | `TypeError: unexpected keyword argument 'cursor'` |
+| 分页游标 / 资源模板属性 | `nextCursor` / `resourceTemplates` | `next_cursor` / `resource_templates` | 取到 `None`，分页静默失效 |
+| 内容项 MIME | `mimeType` | `mime_type` | 取到空串，图片/音频丢 MIME |
 
-`mcp.types` 的模型字段在 2.x 改成了 snake_case（`input_schema` 等），但保留了
-camelCase **alias** 且 `populate_by_name=True`，所以 `types.Tool(inputSchema=...)`、
-`types.ImageContent(mimeType=...)`、`types.CallToolResult(isError=...)` 无需改动。
+⚠️ **注意**：`mcp.types` 的**构造**接口保留了 camelCase alias（`types.Tool(inputSchema=...)`
+可用），但**读回**响应对象时 2.x 只有 snake_case 属性。也就是说"写"兼容、"读"不兼容，
+这是最容易漏的一层——只在真实 initialize 之后才炸。
 
 ## 适配方式
 
@@ -34,8 +38,16 @@ camelCase **alias** 且 `populate_by_name=True`，所以 `types.Tool(inputSchema
 由 `_MCP_USES_HTTPX2` 派生：
 - `_read_timeout_arg()` → `float` / `timedelta`
 - `_http_client_backend()` → `(httpx2.AsyncClient, httpx2.Timeout)` / `(httpx.AsyncClient, httpx.Timeout)`
+- `_paginated_list()` → `params=PaginatedRequestParams` / `cursor=`
 
-⚠️ `_MCP_USES_HTTPX2` 必须是 `httpx2 可导入 **且** SDK 是 2.x 接口`。只看
+属性读取统一走 `_pick_attr(obj, camel, snake)`（`connection.py`）与
+`_attr(raw, camel, snake, default)`（`models.py`），先试 camelCase 再退 snake_case。
+
+⚠️ 不要用 `getattr(obj, "camelName", 默认值)` 兜底。这在 2.x 下不会报错，但会
+**静默返回默认值**：分页游标恒为 `None`、MIME 恒为空串、注解恒为 `None`。这类
+降级比崩溃更难发现。
+
+`_MCP_USES_HTTPX2` 必须是 `httpx2 可导入 **且** SDK 是 2.x 接口`。只看
 "httpx2 是否装了"会翻车：1.x 环境下若因其它依赖装了 httpx2，会误走 float 分支，
 首次请求抛 `AttributeError: 'float' object has no attribute 'total_seconds'`。
 `pytests/mcp_module/test_sdk_version_compat.py` 锁住了这个回归点。

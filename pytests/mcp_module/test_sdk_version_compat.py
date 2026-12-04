@@ -11,6 +11,7 @@ operand type(s) for +``）离根因很远。
 一致，以及超时参数类型随版本正确切换。
 """
 
+import asyncio
 import datetime
 import inspect
 
@@ -89,3 +90,70 @@ def test_streamable_http_client_return_arity_matches_sdk() -> None:
         assert not has_three, "mcp 2.x 不应再返回 session_id 取值器"
     else:
         assert "get_session_id" in source, "mcp 1.x 应能提供 session_id 取值器"
+
+
+def test_initialize_result_protocol_version_is_readable() -> None:
+    """initialize 结果必须能取到协议版本，无论 SDK 用哪种命名。
+
+    回归点：2.x 把 ``protocolVersion`` 改成 ``protocol_version`` 且取消了属性级
+    alias，直取属性会让每个服务器在 initialize 后立刻 AttributeError，表现为
+    "所有 MCP 服务器连接失败"。
+    """
+
+    from mcp import types
+
+    result = types.InitializeResult(
+        protocolVersion="2025-11-25",
+        capabilities=types.ServerCapabilities(),
+        serverInfo=types.Implementation(name="probe", version="0"),
+    )
+    value = module._pick_attr(result, "protocolVersion", "protocol_version")
+    assert value == "2025-11-25"
+
+
+def test_paginated_list_passes_cursor_in_sdk_shape() -> None:
+    """分页列表调用必须按 SDK 形态传游标，否则 TypeError。
+
+    回归点：1.x 是 ``list_tools(cursor=None)``，2.x 是
+    ``list_tools(*, params=PaginatedRequestParams)``。
+    """
+
+    seen: dict[str, object] = {}
+
+    class FakeSession:
+        async def list_tools(self, **kwargs):
+            seen.update(kwargs)
+            return object()
+
+    cfg = type("Cfg", (), {"name": "probe", "read_timeout_seconds": 30.0})()
+    conn = module.MCPConnection(cfg, None)
+    conn.session = FakeSession()
+
+    asyncio.run(conn._paginated_list("list_tools", "abc"))
+
+    if module._MCP_USES_HTTPX2:
+        params = seen.get("params")
+        assert params is not None and params.cursor == "abc"
+    else:
+        assert seen.get("cursor") == "abc"
+
+
+def test_content_mime_type_survives_both_naming_styles() -> None:
+    """图片内容的 MIME 类型不能因命名差异静默丢失。"""
+
+    from src.mcp_module import models
+
+    class Camel:
+        type = "image"
+        data = "abc"
+        mimeType = "image/png"
+
+    class Snake:
+        type = "image"
+        data = "abc"
+        mime_type = "image/png"
+
+    for raw in (Camel(), Snake()):
+        item = models.build_tool_content_item(raw)
+        assert item is not None
+        assert item.mime_type == "image/png", f"{type(raw).__name__} 的 mime_type 丢失"
