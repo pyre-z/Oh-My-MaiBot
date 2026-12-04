@@ -46,6 +46,7 @@ dependencies = [
     "pypinyin>=0.54.0",
     "pywebview>=6.2,<7; sys_platform == 'win32'",
     "prompt-toolkit>=3.0.52",
+    "psycopg[binary]>=3.2",
     "python-multipart>=0.0.31",
     "rapidfuzz",
     "rich>=14.0.0",

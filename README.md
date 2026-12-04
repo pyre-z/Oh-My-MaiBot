@@ -54,7 +54,7 @@ docker compose build core      # 构建 oh-my-maibot:<上游版本>-fork.N
 docker compose create core && docker start core
 ```
 
-- 镜像标签格式 `<上游版本>-fork.N`（当前 `oh-my-maibot:1.4.9-fork.0`），避免与上游同号误判。
+- 镜像标签格式 `<上游版本>-fork.N`（当前 `oh-my-maibot:1.4.9-fork.2`），避免与上游同号误判。
 - WebUI 默认只绑 `127.0.0.1:18001`，对外请自行反代。
 - **前端源码改动后需单独重建**：`docker-compose.override.yml` 把宿主机 `dashboard/dist` 挂进容器，
   `docker compose build core` 不会重编前端。改 `dashboard/` 后要执行：
@@ -73,6 +73,10 @@ cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，�
 ### 1. 本地部署适配
 
 - `Dockerfile` 内置 `ffmpeg` / `ffprobe`，动图抽帧等能力开箱可用。
+- 主程序依赖补 `psycopg[binary]`（自 1.4.9-fork.2 起）：插件要直连 PostgreSQL 时用它读库，
+  `[binary]` 自带 libpq，不依赖镜像里的系统库，也不用在部署后再手动往容器 venv 补装。
+  ⚠️ 宿主自带的「插件依赖自动安装」在本机不可用（停机一步会 `Bot 进程组强制回收超时`，
+  依赖没装还把 Bot 卡在停机态），所以这类基础包一律预装进镜像。
 - `docker-compose.yml` 改为本地 `build` 镜像、端口只绑 `127.0.0.1`、默认不启动内置 NapCat（由外部 QQ 适配器接入）；
   按 1.4.2 起的入口校验补齐 `data/MaiMBot-host:/MaiMBot/host`、`data/MaiMBot-bots:/MaiMBot/bots` 两个持久化挂载。
 - `docker-compose.override.yml` 用宿主机构建出的 `dashboard/dist` 覆盖镜像内预构建产物（`MAIBOT_WEBUI_USE_LOCAL_DASHBOARD=1`），便于改前端。
