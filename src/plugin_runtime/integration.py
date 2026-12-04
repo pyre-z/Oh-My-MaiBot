@@ -59,7 +59,11 @@ from src.plugin_runtime.hook_catalog import register_builtin_hook_specs
 from src.plugin_runtime.host.hook_dispatcher import HookDispatchResult, HookDispatcher
 from src.plugin_runtime.host.hook_spec_registry import HookSpec, HookSpecRegistry
 from src.plugin_runtime.protocol.envelope import InspectPluginConfigResultPayload
-from src.plugin_runtime.runner.manifest_validator import ManifestValidator, is_reserved_plugin_directory
+from src.plugin_runtime.runner.manifest_validator import (
+    ManifestValidator,
+    is_non_source_plugin_subdirectory,
+    is_reserved_plugin_directory,
+)
 from src.plugin_runtime.runner.plugin_enabled import is_plugin_disabled
 from src.plugin_runtime.usage_tracker import PluginUsageTracker
 
@@ -2207,9 +2211,17 @@ class PluginRuntimeManager(
             root = plugin_root.resolve()
             if resolved_path == root or not resolved_path.is_relative_to(root):
                 continue
-            plugin_directory = root / resolved_path.relative_to(root).parts[0]
-            if not is_reserved_plugin_directory(plugin_directory):
-                return True
+            relative_parts = resolved_path.relative_to(root).parts
+            if is_reserved_plugin_directory(root / relative_parts[0]):
+                continue
+            # 插件目录内部的依赖/缓存子目录同样不属于插件源码：重建 .venv、跑 pytest、
+            # 装前端依赖都会在里面出现 .py，响应它们只会白白放大成整插件热重载。
+            if any(
+                is_non_source_plugin_subdirectory(root.joinpath(*relative_parts[: index + 1]))
+                for index in range(1, len(relative_parts) - 1)
+            ):
+                continue
+            return True
         return False
 
     async def _handle_plugin_source_changes(self, changes: Sequence[FileChange]) -> None:

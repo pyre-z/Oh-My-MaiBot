@@ -35,12 +35,41 @@ _ICON_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _HEX_COLOR_PATTERN = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _LOCAL_ICON_SUFFIXES = {".jpg", ".jpeg", ".png", ".svg", ".webp"}
 _RESERVED_PLUGIN_DIRECTORY_NAMES = {"data", "__pycache__"}  # 条目需为 casefold 形式
+# 插件目录内部不承载插件自身源码的子目录：依赖、缓存与打包产物。
+_NON_SOURCE_SUBDIRECTORY_NAMES = {
+    "data",
+    "__pycache__",
+    "node_modules",
+    "site-packages",
+    "dist-packages",
+}
+# PEP 405 虚拟环境标志文件：用它判定虚拟环境，比按目录名猜测更可靠。
+_VIRTUALENV_MARKER = "pyvenv.cfg"
 
 
 def is_reserved_plugin_directory(path: Path) -> bool:
     """判断 plugins/ 子目录是否为保留目录：data、__pycache__（不区分大小写）及 ``.`` 开头的隐藏目录。"""
     name = path.name.casefold()
     return name in _RESERVED_PLUGIN_DIRECTORY_NAMES or name.startswith(".")
+
+
+def is_non_source_plugin_subdirectory(path: Path) -> bool:
+    """判断插件目录内部的子目录是否只放依赖/缓存，不承载插件自身源码。
+
+    和 :func:`is_reserved_plugin_directory` 的区别：后者管 ``plugins/`` 这一层，
+    本函数管插件目录**内部**的层级。文件监听只应响应插件自身源码的变化，
+    否则插件重建 ``.venv``、跑一次 pytest、装一次前端依赖都会触发整插件热重载。
+
+    不带 ``.`` 前缀的 ``venv`` / ``env`` 也按虚拟环境排除，但要求存在 PEP 405 的
+    ``pyvenv.cfg``，避免误伤同名业务目录。
+    """
+    name = path.name.casefold()
+    if name.startswith(".") or name in _NON_SOURCE_SUBDIRECTORY_NAMES:
+        return True
+    try:
+        return (path / _VIRTUALENV_MARKER).is_file()
+    except OSError:
+        return False
 
 
 class VersionComparator:
