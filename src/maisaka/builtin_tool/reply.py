@@ -161,7 +161,14 @@ def get_tool_spec(context: Optional[ToolAvailabilityContext] = None) -> ToolSpec
             "type": "string",
             "enum": ["continue", "wait"],
             "default": "wait",
-            "description": "回复发送成功后的行为：continue 继续思考和调用工具；wait（默认）暂停，未填 wait_seconds 则结束本轮，填写 wait_seconds 则定时再判断。",
+            "description": (
+                "回复发送成功后的行为：continue 继续思考和调用工具；wait（默认）暂停，"
+                "未填 wait_seconds 则结束本轮，填写 wait_seconds 则定时再判断。"
+                "⚠️ 同一批里的工具是并发执行的：如果这条 reply 的内容依赖同批其它工具"
+                "（比如查账、搜索）的结果，本轮不要调 reply，先只调工具，"
+                "下一轮拿到结果后一次把话说完；否则 reply 只能先垫一句、"
+                "数字要等下一轮才能补上。"
+            ),
         },
         "wait_seconds": {
             "type": "integer",
