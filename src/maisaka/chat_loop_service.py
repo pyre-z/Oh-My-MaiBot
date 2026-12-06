@@ -272,6 +272,13 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                             "type": "string",
                             "description": "当前会话 ID。",
                         },
+                        "logical_turn_id": {
+                            "type": "string",
+                            "description": (
+                                "本轮 Planner 的逻辑轮次 ID。同一个逻辑轮次内多次触发（如工具循环中途再请求）"
+                                "取值相同；不同轮次不同。用于区分「同一次思考的续写」与「独立的再次回复」。"
+                            ),
+                        },
                         "prompt_tokens": {
                             "type": "integer",
                             "description": "输入 Token 数。",
@@ -292,6 +299,7 @@ def register_maisaka_hook_specs(registry: HookSpecRegistry) -> List[HookSpec]:
                         "built_message_count",
                         "selection_reason",
                         "session_id",
+                        "logical_turn_id",
                         "prompt_tokens",
                         "completion_tokens",
                         "total_tokens",
@@ -1431,6 +1439,7 @@ class MaisakaChatLoopService:
             built_message_count=len(built_messages),
             selection_reason=selection_reason,
             session_id=self._session_id,
+            logical_turn_id=logical_turn_id or "",
             prompt_tokens=generation_result.prompt_tokens,
             completion_tokens=generation_result.completion_tokens,
             total_tokens=generation_result.total_tokens,
