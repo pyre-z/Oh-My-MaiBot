@@ -7,7 +7,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: oh-my-maibot:1.4.9-fork.3-identity
+    image: oh-my-maibot:1.4.9-fork.4-turn-aware
     # image: sengokucola/maibot:latest
     #### dev ####
     # image: sengokucola/maibot:dev
