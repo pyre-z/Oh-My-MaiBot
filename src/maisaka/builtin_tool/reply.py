@@ -39,7 +39,7 @@ from src.plugin_runtime.host.reply_extensions import (
 )
 from src.services import send_service
 from .context import BuiltinToolRuntimeContext, PostProcessedReplyMessage, ResolvedReplyAttachments
-from .reply_voice import attach_reply_voice, voice_attachment_schema
+from .reply_voice import attach_reply_voice, has_voice_component, voice_attachment_schema
 from .wait import resolve_wait_seconds
 
 if TYPE_CHECKING:
@@ -829,17 +829,24 @@ async def _execute_reply(
             )
     voice_mode = invocation_arguments.get("attach_voice")
     if voice_mode is not None:
-        try:
-            schema = voice_attachment_schema(context.platform)
-            if schema is None or voice_mode not in schema["enum"]:
-                raise ValueError("当前回复不可使用指定的语音附件模式")
-            reply_items = await attach_reply_voice(reply_items, reply_text, voice_mode)
-        except Exception as exc:
-            logger.exception(f"{tool_ctx.runtime.log_prefix} 生成语音附件失败: {exc}")
-            return tool_ctx.build_failure_result(
-                "reply", f"生成语音附件失败：{exc}",
-                metadata=_build_monitor_metadata(reply_result, extension_execution.reply_id),
+        if has_voice_component(reply_items):
+            # 插件语音扩展已经挂上语音，宿主再叠一条就是同一句话读两遍，只保留插件那条。
+            logger.warning(
+                f"{tool_ctx.runtime.log_prefix} 回复已由插件扩展附带语音，忽略 attach_voice={voice_mode}，"
+                "避免同一句话重复朗读"
             )
+        else:
+            try:
+                schema = voice_attachment_schema(context.platform)
+                if schema is None or voice_mode not in schema["enum"]:
+                    raise ValueError("当前回复不可使用指定的语音附件模式")
+                reply_items = await attach_reply_voice(reply_items, reply_text, voice_mode)
+            except Exception as exc:
+                logger.exception(f"{tool_ctx.runtime.log_prefix} 生成语音附件失败: {exc}")
+                return tool_ctx.build_failure_result(
+                    "reply", f"生成语音附件失败：{exc}",
+                    metadata=_build_monitor_metadata(reply_result, extension_execution.reply_id),
+                )
     reply_sequences = [item.sequence for item in reply_items]
     reply_segments = [build_visible_text_from_sequence(sequence) for sequence in reply_sequences]
     combined_reply_text = "".join(reply_segments)

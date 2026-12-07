@@ -18,7 +18,7 @@ from src.llm_models.model_client.openai_client import OpenaiClient
 from src.llm_models.model_client.openai_responses_client import OpenAIResponsesClient
 from src.maisaka.builtin_tool.context import PostProcessedReplyMessage
 from src.maisaka.builtin_tool.reply import get_tool_spec
-from src.maisaka.builtin_tool.reply_voice import VoiceMode, attach_reply_voice
+from src.maisaka.builtin_tool.reply_voice import VoiceMode, attach_reply_voice, has_voice_component
 from src.webui.routers import model as model_router
 
 
@@ -83,6 +83,28 @@ async def test_reply_attachment_uses_assigned_voice_once(
         voice = result[-1].sequence.components[0]
     assert isinstance(voice, VoiceComponent) and voice.content == text
     assert base64.b64decode((await voice.to_seg()).data) == audio
+
+
+def test_has_voice_component_detects_plugin_supplied_voice() -> None:
+    """插件扩展挂上语音后，宿主应能识别出来，避免叠加第二条朗读。"""
+    plain = [
+        PostProcessedReplyMessage(MessageSequence([TextComponent("你好。")])),
+        PostProcessedReplyMessage(MessageSequence([EmojiComponent(binary_hash="emoji")])),
+    ]
+    assert has_voice_component(plain) is False
+
+    with_voice = [
+        *plain,
+        PostProcessedReplyMessage(MessageSequence([VoiceComponent(binary_hash="", content="你好。", binary_data=b"")])),
+    ]
+    assert has_voice_component(with_voice) is True
+
+    # 语音与文字混在同一条消息里同样要认出来
+    mixed = [PostProcessedReplyMessage(MessageSequence([
+        TextComponent("你好。"),
+        VoiceComponent(binary_hash="", content="你好。", binary_data=b""),
+    ]))]
+    assert has_voice_component(mixed) is True
 
 
 @pytest.mark.asyncio

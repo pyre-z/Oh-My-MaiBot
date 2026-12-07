@@ -23,6 +23,11 @@ def voice_attachment_schema(platform: Optional[str]) -> Optional[Dict[str, Any]]
     }
 
 
+def has_voice_component(items: List[PostProcessedReplyMessage]) -> bool:
+    """判断当前回复是否已由其它通道（如插件语音扩展）挂上语音。"""
+    return any(isinstance(part, VoiceComponent) for item in items for part in item.sequence.components)
+
+
 async def attach_reply_voice(
     items: List[PostProcessedReplyMessage], text: str, mode: VoiceMode,
 ) -> List[PostProcessedReplyMessage]:
