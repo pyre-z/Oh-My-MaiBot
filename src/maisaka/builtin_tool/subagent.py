@@ -400,6 +400,8 @@ async def handle_tool(
         granted_tools=granted_tool_names,
         runner=run_in_background,
         on_finished=runtime.deliver_subagent_result,
+        # 记录派发时的轮次：结论回来时补答要算作同一次思考的续写，否则会被重复回复拦截。
+        logical_turn_id=str(getattr(engine, "_active_logical_turn_id", "") or ""),
     )
     logger.info(f"{runtime.log_prefix} 子代理任务已转入后台 task_id={background_task.task_id}")
     return tool_ctx.build_success_result(

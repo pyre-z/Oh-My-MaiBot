@@ -889,7 +889,12 @@ class MaisakaHeartFlowChatting(MaisakaRuntimeDisplayMixin):
             )
         )
         self._arm_forced_turn_state(message_id=task.task_id, reason="子代理任务结束")
-        self._queue_proactive_turn(self._build_proactive_trigger_message(task.task_id, "子代理任务结束"))
+        # 继承派发时的轮次：结论触发的这一轮算作原思考的续写，判重时按同轮放行，
+        # 使「先回一句 + 子代理回来后补完整答案」不会被重复回复拦截。
+        self._queue_proactive_turn(
+            self._build_proactive_trigger_message(task.task_id, "子代理任务结束"),
+            logical_turn_id=str(getattr(task, "logical_turn_id", "") or "") or None,
+        )
         logger.info(f"{self.log_prefix} 后台子代理任务结束并已送回结论: task_id={task.task_id} status={task.status}")
 
     def _build_proactive_trigger_message(self, task_id: str, description: str = "插件主动聊天任务") -> SessionMessage:

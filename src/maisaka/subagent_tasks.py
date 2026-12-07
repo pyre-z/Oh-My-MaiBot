@@ -45,6 +45,7 @@ class SubAgentTask:
     conclusion: str = ""
     error_message: str = ""
     asyncio_task: Optional[asyncio.Task[None]] = None
+    logical_turn_id: str = ""
 
     @property
     def elapsed_seconds(self) -> float:
@@ -100,6 +101,7 @@ class SubAgentTaskManager:
         granted_tools: List[str],
         runner: SubAgentRunner,
         on_finished: SubAgentFinishedCallback,
+        logical_turn_id: str = "",
     ) -> SubAgentTask:
         """登记一个任务并在后台开始运行。
 
@@ -109,12 +111,15 @@ class SubAgentTaskManager:
             granted_tools: 授权给子代理的工具名。
             runner: 实际运行子代理并返回结论的协程函数。
             on_finished: 任务自然结束（完成或失败）时的回调；被 stop 的任务不回调。
+            logical_turn_id: 派发该任务时的 Planner 逻辑轮次；结论回送时继承它，
+                使补答与「先回一句」被视为同一次思考的续写，不被重复回复拦截。
         """
 
         task = SubAgentTask(
             task_id=task_id,
             description=description,
             granted_tools=list(granted_tools),
+            logical_turn_id=str(logical_turn_id or ""),
         )
         self._tasks[task.task_id] = task
         task.asyncio_task = asyncio.create_task(self._run(task, runner, on_finished))
