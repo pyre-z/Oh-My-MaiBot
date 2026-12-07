@@ -43,6 +43,10 @@ def _make_engine(monkeypatch: pytest.MonkeyPatch, *, profile_sleep: float, memor
     )
     engine._build_action_tool_definitions = AsyncMock(return_value=([], "工具目录"))
     engine._refresh_jargon_reference_message = lambda: None
+    # 上游 1.4.10 新增：重复调用熔断状态，绕过 __init__ 时须手工补上。
+    engine._turn_tool_call_counts = {}
+    engine._force_reply_without_tools = False
+    engine._turn_has_visible_reply = False
     engine._emit_flow_step = AsyncMock()
     engine._run_interruptible_planner = AsyncMock()
     return engine, logs
@@ -147,6 +151,10 @@ async def test_timeout_does_not_cancel_underlying_work(monkeypatch: pytest.Monke
     )
     engine._build_action_tool_definitions = AsyncMock(return_value=([], "工具目录"))
     engine._refresh_jargon_reference_message = lambda: None
+    # 上游 1.4.10 新增：重复调用熔断状态，绕过 __init__ 时须手工补上。
+    engine._turn_tool_call_counts = {}
+    engine._force_reply_without_tools = False
+    engine._turn_has_visible_reply = False
     engine._emit_flow_step = AsyncMock()
     engine._run_interruptible_planner = AsyncMock()
 

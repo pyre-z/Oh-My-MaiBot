@@ -1084,7 +1084,7 @@ wheels = [
 
 [[package]]
 name = "maibot"
-version = "1.4.9"
+version = "1.4.10"
 source = { editable = "." }
 dependencies = [
     { name = "ahocorasick-rs" },
@@ -1142,6 +1142,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "maibot-release-cli" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -1165,7 +1166,7 @@ requires-dist = [
     { name = "jieba", specifier = ">=0.42.1" },
     { name = "json-repair", specifier = ">=0.60.1,<0.61" },
     { name = "jsonschema", specifier = ">=4.26.0,<5" },
-    { name = "maibot-dashboard", specifier = "==1.10.9" },
+    { name = "maibot-dashboard", specifier = "==1.10.10" },
     { name = "maibot-plugin-sdk", specifier = ">=2.23.0" },
     { name = "maim-message", specifier = "==0.6.8" },
     { name = "mcp", specifier = ">=1.28.1,<3" },
@@ -1205,6 +1206,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "maibot-release-cli", editable = "tools/release" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff", specifier = ">=0.12.2" },
@@ -1213,11 +1215,11 @@ dev = [
 
 [[package]]
 name = "maibot-dashboard"
-version = "1.10.9"
-source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/c1/0d/217e70d38a025c2d0dce7c41d7e78b4e02c932acbcde8c06c97ee1e5216c/maibot_dashboard-1.10.9.tar.gz", hash = "sha256:010824bc3f3c03d5744fd6bfbe3e80aa89aff74ed2d3f77e969ff6abb859edee" }
+version = "1.10.10"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/48/26/151be95c4ac9cb02d82689684773080062c7021c3c2f2067b2a49fcfca9e/maibot_dashboard-1.10.10.tar.gz", hash = "sha256:9a02fbc335539ca79e731afbcdc9e7a99988bd1ea5fcc27603cf4eba7a897cd3", size = 3350516, upload-time = "2026-12-07T14:12:18.389Z" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/3d/a3/ca3dc58ed664066b3db6b6fa96bd2c1af16fdbe343c592a91b52fa250ed6/maibot_dashboard-1.10.9-py3-none-any.whl", hash = "sha256:554dc09c83677ff1c55698dbc896091c9cf12d3da1c626b9cfa20d3caefc51b1" },
+    { url = "https://files.pythonhosted.org/packages/6b/e7/8fbc6cfcb1b07fffddf6fc0886b412ffd5080b3c745b0136135725ee9e99/maibot_dashboard-1.10.10-py3-none-any.whl", hash = "sha256:06d9db282c776b6b2ece48be6ad07a50ff7866d1a86e9b60376ecd0fc1ed8d9c", size = 3473943, upload-time = "2026-12-07T14:12:16.643Z" },
 ]
 
 [[package]]
@@ -1232,6 +1234,11 @@ sdist = { url = "https://mirrors.aliyun.com/pypi/packages/8c/0b/c2ade2ac8bf8ae82
 wheels = [
     { url = "https://mirrors.aliyun.com/pypi/packages/06/a7/66cf31c2eee50ec6320285e2833ecc81850971545fde9373f30d1d608ad2/maibot_plugin_sdk-2.23.0-py3-none-any.whl", hash = "sha256:68c29e1986bebe94211d1e0e543ea36f6363b29f9976e51d4badc72e9b2de4a8" },
 ]
+
+[[package]]
+name = "maibot-release-cli"
+version = "0.1.0"
+source = { editable = "tools/release" }
 
 [[package]]
 name = "maim-message"

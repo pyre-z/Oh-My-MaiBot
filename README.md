@@ -12,13 +12,13 @@
   <!-- Hero -->
   <picture><source media="(prefers-color-scheme: dark)" srcset="depends-data/readme/hero-night.svg"><img src="depends-data/readme/hero-day.svg" alt="麦麦 MaiBot：致力于了解你，用真人的方式聊天的数字生命" width="100%"></picture>
 
-  <p><strong>Oh-My-MaiBot</strong> &middot; 基于上游 MaiBot v1.4.9 &middot; WebUI 1.10.9</p>
+  <p><strong>Oh-My-MaiBot</strong> &middot; 基于上游 MaiBot v1.4.10 &middot; WebUI 1.10.10</p>
 
   <!-- Badges Row -->
   <p>
     <img src="https://img.shields.io/badge/Python-3.13-8fd6a0?style=flat-square&labelColor=5a544a&logo=python&logoColor=8fd6a0" alt="Python Version">
     <img src="https://img.shields.io/github/license/pyre-z/Oh-My-MaiBot?label=License&color=8fd6a0&style=flat-square&labelColor=5a544a&logo=gnu&logoColor=8fd6a0" alt="License">
-    <img src="https://img.shields.io/badge/upstream-MaiBot%20v1.4.9-f08a5d?style=flat-square&labelColor=5a544a&logo=github&logoColor=f08a5d" alt="Upstream">
+    <img src="https://img.shields.io/badge/upstream-MaiBot%20v1.4.10-f08a5d?style=flat-square&labelColor=5a544a&logo=github&logoColor=f08a5d" alt="Upstream">
     <img src="https://img.shields.io/badge/base-GPL--3.0%20fork-ffd84a?style=flat-square&labelColor=5a544a&logo=git&logoColor=ffd84a" alt="Fork">
   </p>
 
@@ -38,7 +38,7 @@
 
 - **上游仓库**：<https://github.com/Mai-with-u/MaiBot>
 - **上游文档**：<https://docs.maibot.chat>（安装、配置、插件、使用均以上游文档为准）
-- **同步基线**：MaiBot **v1.4.9** / WebUI **1.10.9**
+- **同步基线**：MaiBot **v1.4.10** / WebUI **1.10.10**
 - **本 fork 改动**：见下方[相比上游的改动](#-相比上游的改动)，完整清单以 `git log --oneline origin/main..main` 为准
 
 > Issue 与 PR 请优先提交上游；本仓库只维护自己需要的改动。
@@ -54,17 +54,21 @@ docker compose build core      # 构建 oh-my-maibot:<上游版本>-fork.N
 docker compose create core && docker start core
 ```
 
-- 镜像标签格式 `<上游版本>-fork.N`（当前 `oh-my-maibot:1.4.9-fork.2`），避免与上游同号误判。
+- 镜像标签格式 `<上游版本>-fork.N`（当前 `oh-my-maibot:1.4.10-fork.0`），避免与上游同号误判。
 - WebUI 默认只绑 `127.0.0.1:18001`，对外请自行反代。
-- **前端源码改动后需单独重建**：`docker-compose.override.yml` 把宿主机 `dashboard/dist` 挂进容器，
-  `docker compose build core` 不会重编前端。改 `dashboard/` 后要执行：
+- **WebUI 前端自 1.4.10 起在镜像内构建**：上游把 Dockerfile 改成 bun 多阶段，从 `dashboard/` 源码编译后
+  打包成 wheel 装进 venv，`docker compose build core` 会连带重编前端，无需单独跑 `pnpm build`。
+  首次或改了 `dashboard/` 后，直接重建镜像即可：
 
 ```bash
-cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，只在本地生成
+docker compose build core
 ```
 
-- `dashboard/dist` 必须与后端期望的 WebUI 版本一致（`maibot-dashboard` 包版本）。升级后若页面弹出
-  **「WebUI 版本过低」**，先确认服务端给的是新版：`docker exec maim-bot-core python -c "import importlib.metadata as m; print(m.version('maibot-dashboard'))"`。
+- 早期版本的 `docker-compose.override.yml` 会把宿主机 `dashboard/dist` 挂进容器并设
+  `MAIBOT_WEBUI_USE_LOCAL_DASHBOARD=1`。**1.4.10 起该文件已停用**：它会让 WebUI 跑宿主机上的旧产物，
+  绕过镜像内新构建的前端。插件自定义页的 CSP 调整已并入 `dashboard/src/lib/plugin-custom-page.ts` 源码，
+  随镜像构建一并生效，不再需要 override。
+- 升级后若页面弹出 **「WebUI 版本过低」**，先确认服务端给的是新版：`docker exec maim-bot-core python -c "import importlib.metadata as m; print(m.version('maibot-dashboard'))"`。
   服务端版本正确时属浏览器缓存，`Ctrl + Shift + R` 硬刷新即可——`assets/*.js` 带 `immutable`
   缓存头，旧标签页会一直跑旧 JS。
 
@@ -80,7 +84,7 @@ cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，�
 - `docker-compose.yml` 改为本地 `build` 镜像、端口只绑 `127.0.0.1`、默认不启动内置 NapCat（由外部 QQ 适配器接入）；
   按 1.4.2 起的入口校验补齐 `data/MaiMBot-host:/MaiMBot/host`、`data/MaiMBot-bots:/MaiMBot/bots` 两个持久化挂载。
 - `docker-compose.override.yml` 用宿主机构建出的 `dashboard/dist` 覆盖镜像内预构建产物（`MAIBOT_WEBUI_USE_LOCAL_DASHBOARD=1`），便于改前端。
-- 镜像标签使用 `<上游版本>-fork.N`，例如 `oh-my-maibot:1.4.9-fork.0`。
+- 镜像标签使用 `<上游版本>-fork.N`，例如 `oh-my-maibot:1.4.10-fork.0`。
 
 ### 2. 多模态能力进内核（不再依赖插件）
 
@@ -135,17 +139,21 @@ cd dashboard && pnpm install && pnpm build   # dist 已被 .gitignore 排除，�
 - 1.4.9 起上游把自定义页改成 SPA 路由 + 按 `document_revision` 缓存快照；fork 的 CSP 白名单作为参数
   透传给这条新链路，避免切页整页刷新时丢失限制。
 
-### 7. 与上游行为刻意不同的两处
+### 7. 与上游行为刻意不同的一处
 
-这两处不是 bug，而是为了让已有的线上配置与响应时间维持在预期水平，**有意保留旧行为**。
+这里列的是为了让已有的线上配置与响应时间维持在预期水平，**有意保留旧行为**的地方。
 每次合并上游都要复核是否被 `auto-merge` 覆盖（详见「合并上游新版本」）。
 
 | 位置 | 上游做法 | fork 做法 | 原因 |
 | --- | --- | --- | --- |
-| `src/maisaka/scenes/group/scheduling.py` 的 `group_view_probability()` | 1.4.9 起 `frequency ** 2` | 保持线性 `min(1, max(0, frequency))` | 规则组的频率是按线性概率手工调的。平方会把 `0.5` 压成 25%、`0.1` 压成 1%、`0.001` 压成 0.0001%，等于升级后静默哑火。 |
 | `src/maisaka/memory/heuristic_injector.py` | 1.4.9 起用 `refresh_lock` 串行排队 | 同步「查在途 → 占位」，在途时直接跳过（无锁） | 注入在回复关键路径上。排队会把「超时就跳过」退化成连续超时；锁在多调用场景下还会死锁。 |
 
-`test_view_frequency.py::test_group_view_probability_stays_linear` 锁住线性语义，改回平方会立即失败。
+`test_view_frequency.py::test_group_view_probability_is_squared` 锁住平方语义。
+
+**已跟随上游（1.4.10 合并）**：`group_view_probability()` 是 `frequency ** 2`。fork 曾长期保持线性，
+本轮已按上游改平方，并用**平方根反解**把 `bot_config.toml` 里所有 `talk_value` 与规则组 `value` 重新标定
+（`0.1 → √0.1 ≈ 0.316`），因此每个群的实际查看概率与升级前完全一致。改配置时请记得平方：
+想得到 P 的实际概率，就要填 `√P`。
 
 ### 8. 其他
 

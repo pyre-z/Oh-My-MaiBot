@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from typing import TextIO
+import inspect
 import logging
 import sys
 
@@ -43,6 +44,7 @@ from mcp.shared.message import SessionMessage
 logger = logging.getLogger(__name__)
 
 _MAX_GARBAGE_PREVIEW = 200
+_MAX_STDOUT_BUFFER = 1024 * 1024
 
 
 @asynccontextmanager
@@ -71,7 +73,10 @@ async def tolerant_stdio_client(
     closing = False
 
     try:
-        command = _get_executable_command(server.command)
+        # SDK 1.x 的 _get_executable_command 是同步函数，2.x 改成 async：
+        # 直接调用会拿到 coroutine，传给 subprocess 时报 TypeError。
+        resolved: object = _get_executable_command(server.command)
+        command: str = await resolved if inspect.isawaitable(resolved) else str(resolved)
         process = await _create_platform_compatible_process(
             command=command,
             args=server.args,
@@ -95,13 +100,37 @@ async def tolerant_stdio_client(
         try:
             async with read_stream_writer:
                 buffer = ""
+                discarding = False
                 async for chunk in TextReceiveStream(
                     process.stdout,
                     encoding=server.encoding,
                     errors=server.encoding_error_handler,
                 ):
-                    lines = (buffer + chunk).split("\n")
+                    if discarding:
+                        if "\n" not in chunk:
+                            continue
+                        _, chunk = chunk.split("\n", 1)
+                        discarding = False
+                        if not chunk:
+                            continue
+                    buffer += chunk
+                    if "\n" not in buffer and len(buffer) > _MAX_STDOUT_BUFFER:
+                        logger.warning(
+                            "Dropped oversized MCP stdio line without newline from '%s'",
+                            server.command,
+                        )
+                        buffer = ""
+                        discarding = True
+                        continue
+                    lines = buffer.split("\n")
                     buffer = lines.pop()
+                    if len(buffer) > _MAX_STDOUT_BUFFER:
+                        logger.warning(
+                            "Dropped oversized MCP stdio line without newline from '%s'",
+                            server.command,
+                        )
+                        buffer = ""
+                        discarding = True
                     for line in lines:
                         stripped = line.strip()
                         if not stripped:
@@ -158,20 +187,21 @@ async def tolerant_stdio_client(
         try:
             yield read_stream, write_stream
         finally:
-            closing = True
-            if process.stdin:
+            with anyio.CancelScope(shield=True):
+                closing = True
+                if process.stdin:
+                    try:
+                        await process.stdin.aclose()
+                    except Exception:
+                        pass
                 try:
-                    await process.stdin.aclose()
-                except Exception:
+                    with anyio.fail_after(PROCESS_TERMINATION_TIMEOUT):
+                        await process.wait()
+                except TimeoutError:
+                    await _terminate_process_tree(process)
+                except ProcessLookupError:
                     pass
-            try:
-                with anyio.fail_after(PROCESS_TERMINATION_TIMEOUT):
-                    await process.wait()
-            except TimeoutError:
-                await _terminate_process_tree(process)
-            except ProcessLookupError:
-                pass
-            await read_stream.aclose()
-            await write_stream.aclose()
-            await read_stream_writer.aclose()
-            await write_stream_reader.aclose()
+                await read_stream.aclose()
+                await write_stream.aclose()
+                await read_stream_writer.aclose()
+                await write_stream_reader.aclose()

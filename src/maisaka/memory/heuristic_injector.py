@@ -198,6 +198,14 @@ class HeuristicMemoryInjector:
         state.cached_reference = ""
         state.cache_expires_at = 0.0
 
+    def evict(self, session_id: str) -> None:
+        """移除会话的启发式记忆运行时状态。"""
+
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_session_id:
+            return
+        self._states.pop(normalized_session_id, None)
+
     @staticmethod
     def _can_trigger(
         *,

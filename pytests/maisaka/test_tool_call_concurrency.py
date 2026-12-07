@@ -78,6 +78,10 @@ def _build_engine(registry: _FakeRegistry) -> MaisakaReasoningEngine:
     engine._runtime = _FakeRuntime(registry)
     engine._active_logical_turn_id = "turn"
     engine._turn_passive_replyer = False
+    # 上游 1.4.10 新增的实例属性：重复调用熔断与强制回复状态，绕过 __init__ 时须手工补上。
+    engine._turn_tool_call_counts = {}
+    engine._force_reply_without_tools = False
+    engine._turn_has_visible_reply = False
     engine._build_tool_execution_context = lambda _thought: None  # type: ignore[method-assign]
     engine._runtime._chat_history = []
     engine._runtime._end_planner_continuation = lambda: None
