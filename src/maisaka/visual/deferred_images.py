@@ -13,30 +13,53 @@ from typing import Callable, Dict, List, Optional, ParamSpec, Tuple, TypeVar
 import threading
 import uuid
 
+from src.common.logger import get_logger
 from src.llm_models.payload_content.context_item import (
     AssistantMessageItem,
     ContextContentPart,
     ContextImagePart,
     ContextItem,
     ContextItemBuilder,
+    ContextTextPart,
     SystemMessageItem,
     UserMessageItem,
 )
 
 P = ParamSpec("P")
 R = TypeVar("R")
-ImageEncoder = Callable[[], Tuple[str, str]]
-_pending_images: ContextVar[Optional[Dict[str, ImageEncoder]]] = ContextVar("pending_context_images", default=None)
+logger = get_logger("maisaka_deferred_images")
+# 编码器返回 (format, base64)；返回 None 表示该视觉内容无法取到，调用处应降级为文本。
+ImageEncoder = Callable[[], Optional[Tuple[str, str]]]
+# 每个延迟项记 (编码器, 降级文本)。降级文本为 None 时保持原行为（异常向上抛出）。
+_PendingEntry = Tuple[ImageEncoder, Optional[str]]
+_pending_images: ContextVar[Optional[Dict[str, _PendingEntry]]] = ContextVar(
+    "pending_context_images", default=None
+)
 
 
-def append_context_image(builder: ContextItemBuilder, encode: ImageEncoder) -> None:
-    """无构建作用域时保持立即编码；作用域内仅登记一次图片出现位置。"""
+def append_context_image(
+    builder: ContextItemBuilder,
+    encode: ImageEncoder,
+    *,
+    fallback_text: Optional[str] = None,
+) -> None:
+    """无构建作用域时保持立即编码；作用域内仅登记一次图片出现位置。
+
+    Args:
+        builder: 当前消息构建器。
+        encode: 延迟执行的编码器，返回 None 时视为该视觉内容不可用。
+        fallback_text: 编码失败或返回 None 时替换成的文本；不传则保持原行为（异常上抛）。
+    """
     pending = _pending_images.get()
     if pending is None:
-        builder.add_image_content(*encode())
+        encoded = encode()
+        if encoded is None:
+            builder.add_text_content(fallback_text or "[视觉内容不可用]")
+            return
+        builder.add_image_content(*encoded)
         return
     marker = f"deferred-image:{uuid.uuid4().hex}"
-    pending[marker] = encode
+    pending[marker] = (encode, fallback_text)
     builder.add_image_content("png", marker)
 
 
@@ -49,16 +72,19 @@ def transform_context_image(
     if pending is None or part.image_base64 not in pending:
         return transform(part)
 
-    encode = pending[part.image_base64]
+    encode, fallback_text = pending[part.image_base64]
 
-    def encode_transformed() -> Tuple[str, str]:
-        image_format, image_base64 = encode()
+    def encode_transformed() -> Optional[Tuple[str, str]]:
+        encoded = encode()
+        if encoded is None:
+            return None
+        image_format, image_base64 = encoded
         transformed = transform(ContextImagePart(image_format, image_base64))
         return transformed.image_format, transformed.image_base64
 
     # 为变换结果创建独立任务，不改写原片段及其编码器；同图的不同尺寸可共存。
     marker = f"deferred-image:{uuid.uuid4().hex}"
-    pending[marker] = encode_transformed
+    pending[marker] = (encode_transformed, fallback_text)
     return replace(part, image_base64=marker)
 
 
@@ -69,11 +95,14 @@ def defer_context_image_encoding(
 
     select_items 必须返回构建函数新创建的请求列表；列表内的历史 Item 仍按不可变对象处理。
     既支持直接返回请求列表，也支持同时返回历史计数的规划器。
+
+    某个视觉内容是**单条脏数据**（例如表情包记录已从库里消失，只剩 hash）时，
+    不能让它炸掉整轮 LLM 请求：该片段按降级文本替换，其余内容照常送入模型。
     """
     def decorate(build: Callable[P, R]) -> Callable[P, R]:
         @wraps(build)
         def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-            pending: Dict[str, ImageEncoder] = {}
+            pending: Dict[str, _PendingEntry] = {}
             token = _pending_images.set(pending)
             try:
                 result = build(*args, **kwargs)
@@ -91,8 +120,24 @@ def defer_context_image_encoding(
                     changed = False
                     for part in item.parts:
                         if isinstance(part, ContextImagePart) and part.image_base64 in pending:
-                            image_format, image_base64 = pending[part.image_base64]()
-                            parts.append(ContextImagePart(image_format=image_format, image_base64=image_base64))
+                            encode, fallback_text = pending[part.image_base64]
+                            try:
+                                encoded = encode()
+                            except Exception as exc:
+                                if fallback_text is None:
+                                    raise
+                                logger.warning(
+                                    f"视觉内容编码失败，已降级为文本 {fallback_text!r}: {exc}"
+                                )
+                                encoded = None
+                            if encoded is None:
+                                if fallback_text is None:
+                                    raise ValueError("视觉内容不可用且未提供降级文本")
+                                parts.append(ContextTextPart(text=fallback_text))
+                            else:
+                                parts.append(
+                                    ContextImagePart(image_format=encoded[0], image_base64=encoded[1])
+                                )
                             changed = True
                         else:
                             parts.append(part)

@@ -43,11 +43,17 @@ from src.llm_models.payload_content.context_item import (
     get_response_tool_calls,
 )
 from src.llm_models.payload_content.tool_option import ToolCall
+from src.common.logger import get_logger
 from src.maisaka.visual.deferred_images import append_context_image, visual_byte_cache
 from src.maisaka.visual.emoji_image_cache import emoji_image_cache
 
+logger = get_logger("maisaka_context_messages")
+
 FORWARD_PREVIEW_LIMIT = 4
 IMAGE_QUALITY_MAX_SIDE: Dict[str, int] = {"normal": 512, "high": 1024}
+# 视觉二进制按 hash 取不回来时的降级文本（与 VLM 不可用/未识别时的占位保持一致）。
+EMOJI_FALLBACK_TEXT = "[表情包]"
+IMAGE_FALLBACK_TEXT = "[图片，识别中.....]"
 # 图片转码和缩图结果缓存条数；规划器每轮都会重建上下文，缓存可避免同一张图片被反复解码转码。
 TRANSCODED_IMAGE_CACHE_SIZE = 16
 # 以图片字节的 SHA-256 摘要及尺寸限制为键缓存结果，缓存键不长期持有原始图片字节；字典按插入顺序充当 LRU。
@@ -131,16 +137,29 @@ def _encode_image_for_context(
     return transcoded_result
 
 
-def _encode_stored_emoji(component: EmojiComponent, *, limit_emoji_size: bool) -> Tuple[str, str]:
-    """只在图片最终保留后读取表情字节。"""
+def _encode_stored_emoji(
+    component: EmojiComponent, *, limit_emoji_size: bool, fallback_text: Optional[str] = None
+) -> Optional[Tuple[str, str]]:
+    """只在图片最终保留后读取表情字节；记录缺失时按降级文本处理。"""
 
-    image_bytes = visual_byte_cache.load_kind(component.binary_hash, kind="emoji")
+    try:
+        image_bytes = visual_byte_cache.load_kind(component.binary_hash, kind="emoji")
+    except Exception as exc:
+        if fallback_text is None:
+            raise
+        logger.warning(
+            f"表情包无法按 hash 取回，已降级为文本: hash={component.binary_hash} {fallback_text!r}: {exc}"
+        )
+        return None
     if limit_emoji_size:
         part = emoji_image_cache.get(component.binary_hash, image_bytes)
         return part.image_format, part.image_base64
     image_format = _guess_image_format(image_bytes)
     if not image_format:
-        raise ValueError(f"无法识别表情格式: {component.binary_hash}")
+        if fallback_text is None:
+            raise ValueError(f"无法识别表情格式: {component.binary_hash}")
+        logger.warning(f"表情格式无法识别，已降级为文本: hash={component.binary_hash}")
+        return None
     return _encode_image_for_context(image_bytes, image_format)
 
 
@@ -165,7 +184,10 @@ def _append_emoji_component(
             builder.add_text_content("[消息类型]表情包")
         append_context_image(
             builder,
-            lambda: _encode_stored_emoji(component, limit_emoji_size=limit_emoji_size),
+            lambda: _encode_stored_emoji(
+                component, limit_emoji_size=limit_emoji_size, fallback_text=EMOJI_FALLBACK_TEXT
+            ),
+            fallback_text=EMOJI_FALLBACK_TEXT,
         )
         return True
 
@@ -193,14 +215,22 @@ def _append_image_component(
 ) -> bool:
     """将图片组件追加到 LLM 消息构建器。"""
     if enable_visual_message and component.binary_hash and not component.binary_data:
-        def encode_stored_image() -> Tuple[str, str]:
-            image_bytes = visual_byte_cache.load_kind(component.binary_hash, kind="image")
+        def encode_stored_image() -> Optional[Tuple[str, str]]:
+            try:
+                image_bytes = visual_byte_cache.load_kind(component.binary_hash, kind="image")
+            except Exception as exc:
+                logger.warning(
+                    f"图片无法按 hash 取回，已降级为文本: hash={component.binary_hash} "
+                    f"{IMAGE_FALLBACK_TEXT!r}: {exc}"
+                )
+                return None
             stored_format = _guess_image_format(image_bytes)
             if not stored_format:
-                raise ValueError(f"无法识别图片格式: {component.binary_hash}")
+                logger.warning(f"图片格式无法识别，已降级为文本: hash={component.binary_hash}")
+                return None
             return _encode_image_for_context(image_bytes, stored_format, max_image_side)
 
-        append_context_image(builder, encode_stored_image)
+        append_context_image(builder, encode_stored_image, fallback_text=IMAGE_FALLBACK_TEXT)
         return True
 
     image_format = _guess_image_format(component.binary_data)
