@@ -1475,13 +1475,34 @@ class GeminiClient(AdapterClient[AsyncIterator[GenerateContentResponse], Generat
 
         response = APIResponse(embedding=[float(item) for item in values], raw_data=parsed)
         # 与插件 Provider 路径保持一致：不写 request_protocol_hash，避免作废已入库的图片向量。
-        usage_record: UsageTuple | None = None
-        metadata = parsed.get("metadata") if isinstance(parsed, dict) else None
-        if isinstance(metadata, dict):
-            billable_character_count = int(metadata.get("billableCharacterCount") or 0)
-            if billable_character_count:
-                usage_record = (billable_character_count, 0, billable_character_count)
+        usage_record: UsageTuple | None = self._image_embedding_usage_record(parsed)
         return response, usage_record
+
+    @staticmethod
+    def _image_embedding_usage_record(parsed: Any) -> UsageTuple | None:
+        """从 Gemini 图片嵌入响应中提取可用于计费的 token 用量。
+
+        Gemini `:embedContent` 的 `usageMetadata.promptTokenCount` 已含图像 token
+        （兼容网关会把百炼单列的 `image_tokens` 并入），因此优先以它为准；缺失时
+        退回 `totalTokenCount`。两者都没有则返回 `None`，不写 usage 行。
+
+        旧实现只读 `metadata.billableCharacterCount`（TTS 专用字段），图片嵌入
+        永远取不到值，导致 llm_usage 里 cost 恒为 0、统计页显示免费。
+        """
+        if not isinstance(parsed, dict):
+            return None
+        usage = parsed.get("usageMetadata")
+        if not isinstance(usage, dict):
+            return None
+        prompt_tokens = int(usage.get("promptTokenCount") or 0)
+        total_tokens = int(usage.get("totalTokenCount") or 0)
+        if prompt_tokens <= 0 and total_tokens <= 0:
+            return None
+        prompt_tokens = prompt_tokens or total_tokens
+        total_tokens = max(total_tokens, prompt_tokens)
+        # 三元组即可：Gemini 嵌入不涉及缓存，省略末位字段由消费方按长度判断
+        return prompt_tokens, 0, total_tokens
+
 
     async def _execute_audio_transcription_request(
         self,
