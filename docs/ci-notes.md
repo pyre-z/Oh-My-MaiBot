@@ -19,6 +19,44 @@
 `publish-maibot.yml` 通过 `uses: ./.github/workflows/docker-image-main.yml` 调用它，
 直接删文件会打断发布链。
 
+> [!WARNING]
+> 合并上游时 `on:` 段会被整文件覆盖回来。合并后必查：
+> `uv run --isolated --no-project --with pyyaml python -c "import yaml;print(list(yaml.safe_load(open('.github/workflows/docker-image-main.yml'))['on']))"`
+> 期望只有 `workflow_call` 与 `workflow_dispatch`。合并 1.4.10 时该段被复原，
+> 导致每次 push 与每日 cron 都在 `Log in to Docker Hub` 处必红。
+
+## 依赖同步门禁为何不存在
+
+上游 `python-ci.yml` 有一步 `check_dependencies_sync`，校验 `pyproject.toml` 与
+`requirements.txt` 的运行时依赖一致。本 fork 已于 `0ec36d1c1` 移除 `requirements.txt`
+（改用 `uv.lock` 单一来源），该步骤在本地就是 `FileNotFoundError`。
+
+**不要用 `uv export` 生成一份去满足它**：脚本比较规范化后的全部 specifier，
+pyproject 写 `>=x` 范围而 export 出 `==y` 精确版本，永远逐条不等。要保留门禁就得手写维护
+两份 `>=` 清单，纯负担。故连 `changes` 路径过滤里对 `requirements.txt` 的两处引用一并摘除。
+
+> [!NOTE]
+> `.github/scripts/release_cli.py` 与 `release_preflight.py` 仍从 `check_dependencies_sync`
+> 导入 `compare_dependencies` 并在发版前置里调用它。这两条只在
+> `prepare-main-release`（`workflow_dispatch` 手动触发）里跑，日常 CI 不受影响；
+> 若日后真要手动发版，需先补一份 `requirements.txt` 或跳过该前置。
+
+## Pyright 门禁的抑制策略
+
+`pyrightconfig.json` 里 `typeCheckingMode: standard`，`include` 覆盖 `src`、`pytests`、
+`.github/scripts`。上游锁 `mcp>=1.28.1,<2`，本 fork 为兼容 2.x 放成 `<3`，
+于是装到 MCP SDK 2.3.0 后，1.x 分支的导入与关键字名在类型层必然报错（运行时正常）。
+
+处置原则：**只改运行时也会出问题的，其余按文件/行定向抑制，绝不降级 `typeCheckingMode`**。
+
+- 真实缺陷已改代码：`Image.ADAPTIVE` → `Image.Palette.ADAPTIVE`（PIL 靠 `setattr`
+  动态注入模块级名字，类型系统看不见）；工具循环顶部显式初始化 `result`
+  （并发批次不进入串行分支，此前靠下方 `if result is None` 兜底）。
+- 兼容层用**行级** `# pyright: ignore[reportXxx]`，保留该文件其余检查。
+- `pytests/` 下 7 个测试文件用**文件级**抑制（monkeypatch 私有属性、简化假对象冒充协议类型）。
+- 抑制注释必须是纯指令行；写成 `# pyright: a, b=false` 会被判「directive must be followed by =」，
+  多条规则要**每条一行**写全 `=false`。
+
 ## Check WebUI 的裁剪依据
 
 上游 `Check WebUI` 包含 Type check / Lint / Test / Build / Build Electron 五步。
