@@ -141,6 +141,46 @@ def test_healthy_emoji_still_encodes_as_image(monkeypatch):
                    for part in parts)
 
 
+def test_missing_emoji_keeps_existing_description(monkeypatch):
+    """历史段里已有表情描述时，降级必须保留描述而不是压成通用占位符。"""
+
+    def _raise(_hash: str, *, kind: str) -> bytes:
+        raise ValueError(f"无法通过 hash 加载视觉二进制数据: kind={kind} hash={_hash}")
+
+    monkeypatch.setattr(context.visual_byte_cache, "load_kind", _raise)
+    desc = "[表情包: 初音未来神情无奈|呆滞|放空]"
+    entry = _context_message(EmojiComponent(binary_hash="d" * 64, binary_data=b"", content=desc))
+
+    @defer_context_image_encoding(_keep_items)
+    def build() -> List[ContextItem]:
+        item = entry.to_context_item(enable_visual_message=True)
+        assert item is not None
+        return [item]
+
+    text = get_item_text(build()[0])
+    assert desc in text, text
+    assert context.EMOJI_FALLBACK_TEXT not in text, text
+
+
+def test_missing_image_keeps_existing_description(monkeypatch):
+    def _raise(_hash: str, *, kind: str) -> bytes:
+        raise ValueError(f"无法通过 hash 加载视觉二进制数据: kind={kind} hash={_hash}")
+
+    monkeypatch.setattr(context.visual_byte_cache, "load_kind", _raise)
+    desc = "[图片：王者荣耀个人主页战绩详情界面]"
+    entry = _context_message(ImageComponent(binary_hash="e" * 64, binary_data=b"", content=desc))
+
+    @defer_context_image_encoding(_keep_items)
+    def build() -> List[ContextItem]:
+        item = entry.to_context_item(enable_visual_message=True)
+        assert item is not None
+        return [item]
+
+    text = get_item_text(build()[0])
+    assert desc in text, text
+    assert context.IMAGE_FALLBACK_TEXT not in text, text
+
+
 def test_without_fallback_text_encoder_failure_still_raises():
     """未登记降级文本的编码器保持原语义（异常上抛），不静默吞错。"""
 

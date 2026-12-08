@@ -425,6 +425,15 @@ class EmojiManager:
         """先缓存表情包文件与数据库记录，确保后续可按 hash 回填。"""
         if not _is_collected_emoji_size_allowed(len(emoji_bytes)):
             max_size_mb = global_config.emoji.max_emoji_size_mb
+            # 走到这里说明入站侧判「不算过大」放过了，收集侧却拒收：该表情会以
+            # 「有 hash、无 bytes、无 images 记录」的形态留在历史里，后续按 hash
+            # 回填必然失败。不记日志的话整条链路是静默的。
+            logger.warning(
+                f"表情包超收集上限，跳过缓存: hash={emoji_hash or '<待计算>'} "
+                f"size={len(emoji_bytes) / (1024 * 1024):.2f}MB "
+                f"limit={max_size_mb:g}MB "
+                f"（max_image_size_mb 若大于该上限会形成静默失败地带）"
+            )
             raise ValueError(f"表情包大小超过收集上限 {max_size_mb:g} MB，跳过缓存")
 
         hash_str = emoji_hash or await asyncio.to_thread(_sha256_hex, emoji_bytes)

@@ -377,8 +377,17 @@ class SessionMessage(MaiMessage):
                 session_id=self.session_id,
                 wait_for_build=enable_heavy_media_analysis,
             )
-        except Exception:
-            tuple_content = None  # 失败置空
+        except Exception as exc:
+            # 不中断消息接收，但必须留痕：这里吞掉的异常会让该表情以
+            # 「保留 binary_hash、清空 binary_data、images 表无记录」的形态
+            # 留在历史里，之后按 hash 回填必然失败。详见 deferred_images 的降级逻辑。
+            tuple_content = None
+            logger.warning(
+                f"表情包描述获取失败，按 [表情包] 处理: "
+                f"hash={component.binary_hash or '<无>'} "
+                f"size={len(component.binary_data or b'') / (1024 * 1024):.2f}MB "
+                f"err={type(exc).__name__}: {exc}"
+            )
 
         if tuple_content:
             desc, _ = tuple_content

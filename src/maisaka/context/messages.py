@@ -180,12 +180,15 @@ def _append_emoji_component(
         return True
 
     if enable_visual_message and component.binary_hash and not component.binary_data:
-        if not limit_emoji_size:
-            # 已写过类型标记，降级时不再重复输出「[表情包]」。
-            builder.add_text_content("[消息类型]表情包")
-            emoji_fallback: Optional[str] = ""
+        # 历史里的表情段通常已经带了描述（"data" 字段），这是取不到图片时最值钱的信息，
+        # 不能在降级时丢掉。只有完全没有描述时才退到通用占位符。
+        described = component.content.strip()
+        if described:
+            emoji_fallback: Optional[str] = described
         else:
-            emoji_fallback = EMOJI_FALLBACK_TEXT
+            # 没有描述：先写类型标记让模型知道这是表情，降级时不再重复占位符。
+            builder.add_text_content("[消息类型]表情包")
+            emoji_fallback = "" if not limit_emoji_size else EMOJI_FALLBACK_TEXT
         append_context_image(
             builder,
             lambda: _encode_stored_emoji(
@@ -219,13 +222,18 @@ def _append_image_component(
 ) -> bool:
     """将图片组件追加到 LLM 消息构建器。"""
     if enable_visual_message and component.binary_hash and not component.binary_data:
+        # 与表情同理：历史段里的图片描述（"data" 字段）是取不回字节时唯一可用的信息，
+        # 降级保留描述，比统一压成「[图片，识别中.....]」有用得多。
+        described = component.content.strip()
+        image_fallback: Optional[str] = described if described else IMAGE_FALLBACK_TEXT
+
         def encode_stored_image() -> Optional[Tuple[str, str]]:
             try:
                 image_bytes = visual_byte_cache.load_kind(component.binary_hash, kind="image")
             except Exception as exc:
                 logger.warning(
                     f"图片无法按 hash 取回，已降级为文本: hash={component.binary_hash} "
-                    f"{IMAGE_FALLBACK_TEXT!r}: {exc}"
+                    f"{image_fallback!r}: {exc}"
                 )
                 return None
             stored_format = _guess_image_format(image_bytes)
@@ -234,7 +242,7 @@ def _append_image_component(
                 return None
             return _encode_image_for_context(image_bytes, stored_format, max_image_side)
 
-        append_context_image(builder, encode_stored_image, fallback_text=IMAGE_FALLBACK_TEXT)
+        append_context_image(builder, encode_stored_image, fallback_text=image_fallback)
         return True
 
     image_format = _guess_image_format(component.binary_data)
