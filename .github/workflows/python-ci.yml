@@ -59,13 +59,13 @@ jobs:
             fi
             if [ "$EVENT_NAME" = "push" ]; then
               PYTHON_CHANGED="true"
-            elif printf '%s\n' "$CHANGED" | grep -E '(^|/)(pyproject\.toml|requirements\.txt|uv\.lock|pyrightconfig\.json|\.?ruff\.toml|setup\.py|MANIFEST\.in|\.pre-commit-config\.yaml)$|\.py$|^(src|prompts|locales|config|pytests|scripts|\.github/scripts)/|^\.github/workflows/python-ci\.yml$' > /dev/null; then
+            elif printf '%s\n' "$CHANGED" | grep -E '(^|/)(pyproject\.toml|uv\.lock|pyrightconfig\.json|\.?ruff\.toml|setup\.py|MANIFEST\.in|\.pre-commit-config\.yaml)$|\.py$|^(src|prompts|locales|config|pytests|scripts|\.github/scripts)/|^\.github/workflows/python-ci\.yml$' > /dev/null; then
               PYTHON_CHANGED="true"
             fi
 
             if [ -z "$CHANGED" ] && [ "$EVENT_NAME" = "push" ]; then
               WINDOWS_CHANGED="true"
-            elif printf '%s\n' "$CHANGED" | grep -E '^(src/host/|src/desktop_pet/|src/plugin_runtime/|src/services/statistics_cache_files\.py$|src/config/|src/common/paths\.py$|src/cli/|pyproject\.toml$|requirements\.txt$|pytests/test_host_windows_job_and_archive\.py$|pytests/plugin_runtime/test_desktop_pet_clipboard\.py$|pytests/webui/test_plugin_webui_extensions\.py$|pytests/webui/test_statistics_cache_files\.py$|pytests/config_test/|pytests/platform_io/|\.github/workflows/python-ci\.yml$)' > /dev/null; then
+            elif printf '%s\n' "$CHANGED" | grep -E '^(src/host/|src/desktop_pet/|src/plugin_runtime/|src/services/statistics_cache_files\.py$|src/config/|src/common/paths\.py$|src/cli/|pyproject\.toml$|pytests/test_host_windows_job_and_archive\.py$|pytests/plugin_runtime/test_desktop_pet_clipboard\.py$|pytests/webui/test_plugin_webui_extensions\.py$|pytests/webui/test_statistics_cache_files\.py$|pytests/config_test/|pytests/platform_io/|\.github/workflows/python-ci\.yml$)' > /dev/null; then
               WINDOWS_CHANGED="true"
             fi
           fi
@@ -84,7 +84,7 @@ jobs:
           echo "pytest_matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
 
   lint-and-deps:
-    name: Lint, Format Regression & Dependency Sync
+    name: Lint & Format Regression
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
@@ -103,8 +103,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "pyproject.toml"
 
-      - name: Check pyproject.toml and requirements.txt sync
-        run: uv run --isolated --no-project --with packaging python .github/scripts/check_dependencies_sync.py
+      # 本 fork 已移除 requirements.txt（改用 uv.lock 单一来源），
+      # 上游的 check_dependencies_sync.py 在此天然不适用，故不保留该 step。
 
       - name: Run Ruff Check (No Fix)
         uses: astral-sh/ruff-action@v3

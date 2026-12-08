@@ -1,18 +1,9 @@
-name: Docker Build and Push
+name: Docker Build and Push (Main)
 
+# 本 fork 不向 Docker Hub 发布镜像（仓库无 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN），
+# 因此仅供 publish-maibot.yml 通过 workflow_call 调用（发布链保持完整但永不实际执行）。
+# 无 push / tag / schedule 触发：合并上游时该段会被覆盖回来，需每次复核。
 on:
-  push:
-    branches:
-      - main
-      - classical
-    tags:
-      - "v*.*.*"
-      - "v*"
-      - "*.*.*"
-      - "*.*.*-*"
-  schedule:
-    # 每日 UTC 00:00 自动构建并推送 dev 多架构镜像
-    - cron: '0 0 * * *'
   # 正式发布直接调用，避免 GITHUB_TOKEN 创建 tag 后不会触发 push 工作流。
   workflow_call:
     inputs:
