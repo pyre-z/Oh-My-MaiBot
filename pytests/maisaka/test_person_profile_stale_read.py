@@ -1,4 +1,6 @@
 """验证人物画像注入路径不再为一次重建阻塞当轮回复。"""
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportAttributeAccessIssue=false
 
 from typing import Any, Dict, Optional
 

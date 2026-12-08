@@ -1,4 +1,7 @@
 """验证同一批工具调用里只读工具并发、顺序敏感工具仍串行。"""
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportAttributeAccessIssue=false
+# pyright: reportArgumentType=false
 
 from types import SimpleNamespace
 from typing import Any, Dict, List

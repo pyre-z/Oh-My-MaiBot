@@ -1,4 +1,6 @@
 """验证注入段超时保护：慢注入不再拖住 Planner，本轮直接跳过该段。"""
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportAttributeAccessIssue=false
 
 import asyncio
 from types import SimpleNamespace

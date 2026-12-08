@@ -13,7 +13,7 @@ try:
     from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 except ImportError:  # pragma: no cover - 1.x 分支
     # MCP SDK 1.x：该类位于 fastmcp.server。
-    from mcp.server.fastmcp.server import StreamableHTTPASGIApp
+    from mcp.server.fastmcp.server import StreamableHTTPASGIApp  # pyright: ignore[reportMissingImports] (仅 MCP SDK 1.x 存在)
 from starlette.applications import Starlette
 from starlette.responses import Response
 from starlette.routing import Route
@@ -69,7 +69,8 @@ class ToolMCPServer:
                 schema = spec.parameters_schema
                 if schema is None:
                     raise ValueError(f"工具 {spec.name} 缺少参数 schema")
-                tools.append(types.Tool(name=spec.name, description=spec.description, inputSchema=schema))
+                # pydantic 字段别名在运行时接受驼峰关键字，类型存根只认 input_schema。
+                tools.append(types.Tool(name=spec.name, description=spec.description, inputSchema=schema))  # pyright: ignore[reportCallIssue]
             return tools
 
         async def _invoke_tool(name: str, arguments: Dict[str, Any]) -> types.CallToolResult:
@@ -77,9 +78,9 @@ class ToolMCPServer:
                 ToolInvocation(name, arguments), ToolExecutionContext(session_id=self.session_id),
             )
             content: List[types.ContentBlock] = [types.TextContent(type="text", text=result.get_history_content())]
-            content.extend(types.ImageContent(type="image", data=item.data, mimeType=item.mime_type)
+            content.extend(types.ImageContent(type="image", data=item.data, mimeType=item.mime_type)  # pyright: ignore[reportCallIssue]
                            for item in result.content_items if item.content_type == "image")
-            return types.CallToolResult(content=content, isError=not result.success)
+            return types.CallToolResult(content=content, isError=not result.success)  # pyright: ignore[reportCallIssue]
 
         if _supports_handler_kwargs():
             # MCP SDK 2.x：处理器在构造时注入，签名统一为 (请求上下文, 请求参数)。

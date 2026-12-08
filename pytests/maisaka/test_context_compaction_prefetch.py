@@ -1,4 +1,7 @@
 """验证上下文压缩的提前预压与防抖，确认摘要开销被挪到回复空档。"""
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportAttributeAccessIssue=false
+# pyright: reportArgumentType=false
 
 import asyncio
 import time

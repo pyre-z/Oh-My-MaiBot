@@ -640,7 +640,7 @@ class MCPHostLLMBridge:
                 role="assistant",
                 content=content_blocks[0] if len(content_blocks) == 1 else content_blocks,
                 model=model_name,
-                stopReason="toolUse" if tool_calls else "endTurn",
+                stopReason="toolUse" if tool_calls else "endTurn",  # pyright: ignore[reportCallIssue] (pydantic 驼峰别名)
             )
 
         return mcp_types.CreateMessageResult(
@@ -650,5 +650,5 @@ class MCPHostLLMBridge:
                 text=text_content,
             ),
             model=model_name,
-            stopReason="endTurn",
+            stopReason="endTurn",  # pyright: ignore[reportCallIssue] (pydantic 驼峰别名)
         )

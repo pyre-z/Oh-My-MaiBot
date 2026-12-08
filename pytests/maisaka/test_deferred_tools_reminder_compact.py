@@ -3,6 +3,8 @@
 精简只改「给 planner 看的目录文本」，检索走的是内存里的 spec.description，
 两者相互独立；这里同时锁住提示体积与检索结果两条。
 """
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportArgumentType=false
 
 from src.maisaka import runtime as module
 

@@ -145,7 +145,7 @@ async def tolerant_stdio_client(
                             )
                             continue
                         try:
-                            message = types.JSONRPCMessage.model_validate_json(line)
+                            message = types.JSONRPCMessage.model_validate_json(line)  # pyright: ignore[reportAttributeAccessIssue] (1.x/2.x 联合类型)
                         except Exception:
                             logger.warning(
                                 "Dropped malformed JSON-RPC line from MCP stdio server: %r",
@@ -180,7 +180,7 @@ async def tolerant_stdio_client(
 
     async with (
         anyio.create_task_group() as tg,
-        process,
+        process,  # pyright: ignore[reportGeneralTypeIssues] (FallbackProcess 仅 Windows 分支)
     ):
         tg.start_soon(stdout_reader)
         tg.start_soon(stdin_writer)

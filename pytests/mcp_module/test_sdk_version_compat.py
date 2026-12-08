@@ -10,6 +10,10 @@ operand type(s) for +``）离根因很远。
 本测试不连接真实服务器，只校验「探测函数认定的版本」与「SDK 实际接口形态」
 一致，以及超时参数类型随版本正确切换。
 """
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportArgumentType=false
+# pyright: reportAttributeAccessIssue=false
+# pyright: reportCallIssue=false
 
 import asyncio
 import datetime

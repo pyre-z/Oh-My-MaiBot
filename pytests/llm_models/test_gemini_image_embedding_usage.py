@@ -3,6 +3,8 @@
 历史 bug：`_execute_image_embedding_request` 只读 `metadata.billableCharacterCount`
 （TTS 专用），图片嵌入永远拿不到 usage → llm_usage.cost 恒 0。
 """
+# 测试桩：monkeypatch 私有属性、用简化假对象冒充协议类型，运行时由 pytest 校验。
+# pyright: reportAttributeAccessIssue=false
 import pytest
 
 from src.llm_models.model_client.gemini_client import GeminiClient

@@ -2792,6 +2792,9 @@ class MaisakaReasoningEngine:
                 f"工具执行 · {invocation.tool_name}",
                 f"第 {tool_index}/{total_tool_count} 个工具",
             )
+            # 并发批次走上面的 gather 分支，不进入下面的串行分支；
+            # 在循环顶部初始化可避免「可能未绑定」，`if result is None` 仍兜住空返回。
+            result: Optional[ToolExecutionResult] = None
             if not concurrent_batch:
                 tool_started_at = time.time()
                 is_unexpanded_tool = not self._runtime.is_action_tool_currently_available(invocation.tool_name)

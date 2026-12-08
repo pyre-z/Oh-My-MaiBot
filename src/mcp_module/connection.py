@@ -50,7 +50,7 @@ try:
 
     # MCP SDK 1.x 导出 McpError，2.x 更名为 MCPError（模块路径不变）。
     try:
-        from mcp.shared.exceptions import McpError
+        from mcp.shared.exceptions import McpError  # pyright: ignore[reportAttributeAccessIssue] (2.x 已更名 MCPError)
     except ImportError:  # pragma: no cover - 仅在 2.x 触发
         from mcp.shared.exceptions import MCPError as McpError  # type: ignore[assignment]
 
@@ -66,7 +66,7 @@ try:
         STREAMABLE_HTTP_USES_LEGACY_CLIENT = False
     except ImportError:
         try:
-            from mcp.client.streamable_http import streamablehttp_client as streamable_http_client
+            from mcp.client.streamable_http import streamablehttp_client as streamable_http_client  # pyright: ignore[reportAttributeAccessIssue] (1.x 旧名)
 
             STREAMABLE_HTTP_AVAILABLE = True
             STREAMABLE_HTTP_USES_LEGACY_CLIENT = True
@@ -674,7 +674,7 @@ class MCPConnection:
 
         method = getattr(self.session, method_name)
         if _MCP_USES_HTTPX2:
-            params = mcp_types.PaginatedRequestParams(cursor=cursor) if cursor else None
+            params = mcp_types.PaginatedRequestParams(cursor=cursor) if cursor else None  # pyright: ignore[reportOptionalMemberAccess] (导入失败时 mcp_types 为 None)
             return await method(params=params)
         return await method(cursor=cursor)
 

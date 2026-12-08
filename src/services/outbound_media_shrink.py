@@ -112,7 +112,7 @@ def _shrink_animation(blob: bytes, max_bytes: int) -> Optional[bytes]:
             canvas.paste(rgba, mask=rgba.split()[-1])
             if max(canvas.size) > side:
                 canvas.thumbnail((side, side))
-            frames.append(canvas.convert("P", palette=Image.ADAPTIVE, colors=colors))
+            frames.append(canvas.convert("P", palette=Image.Palette.ADAPTIVE, colors=colors))
             picked_durations.append(frame_ms + pending_ms)
             pending_ms = 0
         if not frames:
