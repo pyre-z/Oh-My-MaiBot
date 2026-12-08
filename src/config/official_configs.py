@@ -526,6 +526,28 @@ class VisualConfig(ConfigBase):
     典型场景：网关侧 send_msg 卡住时，底层 RPC 硬超时是 30s，整条反应链都在干等。
     设成 8~12 秒可以更早释放，让 SmartPoke 之类有级联回退的上层换成回文字。"""
 
+    outbound_image_send_timeout_seconds: float = Field(
+        default=60.0,
+        ge=0,
+        json_schema_extra={
+            "x-widget": "input",
+            "x-layout": "inline-right",
+            "x-input-width": "min(100%, 5.5rem)",
+            "x-row": "visual-image-compression",
+            "label": {
+                "zh_CN": "图片发送超时(秒)",
+                "en_US": "Outbound image send timeout (s)",
+                "ja_JP": "画像送信タイムアウト(秒)",
+            },
+        },
+    )
+    """带原始字节图片的消息等待平台送达的上限秒数；0 表示沿用「出站发送超时」。
+
+    图片比纯文本慢一个量级：2.6MB PNG 序列化成 base64 约 3.6MB，要先走
+    反向 WS 到适配器、再由对端上传 QQ，链路里还要过适配器自身的动作超时。
+    用纯文本的十几秒预算会把它误判成「未送达」，表现为回复说「图还在生成」
+    之后再也没有图。适配器的 ``action_timeout_sec`` 必须不小于本值。"""
+
     image_cache_cleanup: ImageCacheCleanupConfig = Field(default_factory=ImageCacheCleanupConfig)
     """定期清理旧图片缓存，减少磁盘占用。"""
 

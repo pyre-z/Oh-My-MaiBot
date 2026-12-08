@@ -8,6 +8,12 @@ from src.platform_io.drivers.base import PlatformIODriver
 from src.platform_io.types import DeliveryReceipt, DeliveryStatus, DriverDescriptor, DriverKind, RouteKey
 from src.plugin_runtime.host.component_timeout import resolve_component_rpc_timeout_ms
 
+
+# 带原始字节媒体的消息要跑完整的一趟 base64 + 反向 WS + 对端上传，
+# 比纯文本慢一个量级。RPC 超时必须比 send_service 的媒体发送超时更长，
+# 否则上层还没判超时，驱动这边先报 RPC 超时，日志会指向错误的位置。
+MEDIA_RPC_TIMEOUT_MARGIN_MS = 15000
+
 if TYPE_CHECKING:
     from src.chat.message_receive.message import SessionMessage
 
@@ -90,6 +96,18 @@ class PluginPlatformDriver(PlatformIODriver):
         self._supports_send = supports_send
         self._timeout_ms = resolve_component_rpc_timeout_ms((metadata or {}).get("timeout_ms", 0))
 
+    def _resolve_rpc_timeout_ms(self, message: "SessionMessage") -> int:
+        """按消息内容给出本次网关调用的 RPC 超时。
+
+        纯文本沿用驱动声明的超时；带原始字节媒体的消息至少
+        ``_timeout_ms + MEDIA_RPC_TIMEOUT_MARGIN_MS``，让上层的媒体发送
+        超时先命中（它能在正确的层记日志并走兜底），而不是在这里先炸。
+        """
+
+        if _message_has_binary_media(message):
+            return self._timeout_ms + MEDIA_RPC_TIMEOUT_MARGIN_MS
+        return self._timeout_ms
+
     async def send_message(
         self,
         message: "SessionMessage",
@@ -161,7 +179,7 @@ class PluginPlatformDriver(PlatformIODriver):
                     },
                     "metadata": metadata or {},
                 },
-                timeout_ms=self._timeout_ms,
+                timeout_ms=self._resolve_rpc_timeout_ms(message),
             )
         except Exception as exc:
             return DeliveryReceipt(

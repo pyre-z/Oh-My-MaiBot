@@ -220,18 +220,46 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return bool(value)
 
 
-def _resolve_platform_send_timeout_seconds() -> float:
+def _has_outbound_binary_image(message: SessionMessage) -> bool:
+    """消息里是否带原始字节的图片（图片上传比纯文本慢得多）。"""
+
+    pending: list[Any] = list(message.raw_message.components)
+    while pending:
+        component = pending.pop()
+        if isinstance(component, ForwardNodeComponent):
+            for node in component.forward_components:
+                pending.extend(node.content)
+            continue
+        if isinstance(component, ImageComponent) and component.binary_data:
+            return True
+    return False
+
+
+def _resolve_platform_send_timeout_seconds(message: Optional[SessionMessage] = None) -> float:
     """读取出站发送超时（秒）。0 表示不额外设超时，沿用底层驱动。
 
     背景：网关侧 send_msg 卡住时，底层 RPC 硬超时是 30s，期间整条反应链
     都在干等。设一个更短的软超时，超时即按「未送达」处理，让上层走兜底。
+
+    图片单独一档：2.6MB 的 PNG 序列化成 base64 后约 3.6MB，走反向 WS 再让
+    对端上传 QQ，实测会突破纯文本档的十几秒预算，被误判成「未送达」。
+    因此带原始字节图片的消息用 ``outbound_image_send_timeout_seconds``
+    （默认 60s），其余消息沿用 ``outbound_send_timeout_seconds``。
+
     配置缺失或非法时退回 0（不启用），保证行为与改动前一致。
     """
 
     try:
         from src.config.config import global_config
 
-        timeout = float(getattr(global_config.visual, "outbound_send_timeout_seconds", 0) or 0)
+        field = (
+            "outbound_image_send_timeout_seconds"
+            if message is not None and _has_outbound_binary_image(message)
+            else "outbound_send_timeout_seconds"
+        )
+        timeout = float(getattr(global_config.visual, field, 0) or 0)
+        if timeout <= 0 and field != "outbound_send_timeout_seconds":
+            timeout = float(getattr(global_config.visual, "outbound_send_timeout_seconds", 0) or 0)
     except Exception:  # noqa: BLE001
         return 0.0
     return timeout if timeout > 0 else 0.0
@@ -973,7 +1001,8 @@ async def _send_via_platform_io(
         # 发送超时的兜底：网关侧卡住时不要让整条反应链干等到 RPC 硬超时（30s），
         # 超时后按「未送达」返回 None，让上层（如 SmartPoke 的 emoji 档）走级联回退。
         # 只在配置了正的秒数时启用；0 表示沿用底层驱动的超时。
-        send_timeout = _resolve_platform_send_timeout_seconds()
+        # 带图片的消息用更长的一档超时（见 _resolve_platform_send_timeout_seconds）。
+        send_timeout = _resolve_platform_send_timeout_seconds(message)
         send_coro = platform_io_manager.send_message(
             message,
             route_key,
