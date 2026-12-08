@@ -74,7 +74,25 @@ def test_missing_emoji_degrades_to_text_and_keeps_other_content(monkeypatch):
     assert not any(isinstance(part, ContextImagePart) for part in parts)
     text = get_item_text(result[0])
     assert "前面" in text and "后面" in text
+    # 类型标记只出现一次（不拼出「[消息类型]表情包[表情包]」）
+    assert text.count("表情包") == 1
+
+
+def test_missing_emoji_without_type_marker_uses_placeholder(monkeypatch):
+    """limit_emoji_size=True 时不会先写类型标记，降级必须补上可读占位。"""
+
+    emoji = _missing_hash_component(monkeypatch)
+    entry = _context_message(TextComponent("前面"), emoji)
+
+    @defer_context_image_encoding(_keep_items)
+    def build() -> List[ContextItem]:
+        item = entry.to_context_item(enable_visual_message=True, limit_emoji_size=True)
+        assert item is not None
+        return [item]
+
+    text = get_item_text(build()[0])
     assert context.EMOJI_FALLBACK_TEXT in text
+    assert not any(isinstance(part, ContextImagePart) for part in _parts(build()[0]))
 
 
 def test_missing_image_degrades_to_text(monkeypatch):
@@ -148,3 +166,13 @@ def test_immediate_scope_missing_visual_uses_fallback_text():
     parts = _parts(item)
     assert any(isinstance(part, ContextTextPart) and part.text == "[表情包]" for part in parts)
     assert not any(isinstance(part, ContextImagePart) for part in parts)
+
+
+def test_immediate_scope_empty_fallback_drops_fragment():
+    """fallback_text 为空串表示调用方已写过类型标记，这里应静默丢弃。"""
+
+    builder = ContextItemBuilder()
+    builder.add_text_content("[消息类型]表情包")
+    append_context_image(builder, lambda: None, fallback_text="")
+    text = get_item_text(builder.build())
+    assert text == "[消息类型]表情包"

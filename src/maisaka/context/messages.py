@@ -181,13 +181,17 @@ def _append_emoji_component(
 
     if enable_visual_message and component.binary_hash and not component.binary_data:
         if not limit_emoji_size:
+            # 已写过类型标记，降级时不再重复输出「[表情包]」。
             builder.add_text_content("[消息类型]表情包")
+            emoji_fallback: Optional[str] = ""
+        else:
+            emoji_fallback = EMOJI_FALLBACK_TEXT
         append_context_image(
             builder,
             lambda: _encode_stored_emoji(
-                component, limit_emoji_size=limit_emoji_size, fallback_text=EMOJI_FALLBACK_TEXT
+                component, limit_emoji_size=limit_emoji_size, fallback_text=emoji_fallback
             ),
-            fallback_text=EMOJI_FALLBACK_TEXT,
+            fallback_text=emoji_fallback,
         )
         return True
 

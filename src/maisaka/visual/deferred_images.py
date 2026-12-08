@@ -48,13 +48,15 @@ def append_context_image(
     Args:
         builder: 当前消息构建器。
         encode: 延迟执行的编码器，返回 None 时视为该视觉内容不可用。
-        fallback_text: 编码失败或返回 None 时替换成的文本；不传则保持原行为（异常上抛）。
+        fallback_text: 编码失败或返回 None 时替换成的文本。``None`` 保持原行为
+            （异常上抛）；空字符串表示静默丢弃该片段（调用方已经写过类型标记时用）。
     """
     pending = _pending_images.get()
     if pending is None:
         encoded = encode()
         if encoded is None:
-            builder.add_text_content(fallback_text or "[视觉内容不可用]")
+            if fallback_text:
+                builder.add_text_content(fallback_text)
             return
         builder.add_image_content(*encoded)
         return
@@ -133,7 +135,8 @@ def defer_context_image_encoding(
                             if encoded is None:
                                 if fallback_text is None:
                                     raise ValueError("视觉内容不可用且未提供降级文本")
-                                parts.append(ContextTextPart(text=fallback_text))
+                                if fallback_text:
+                                    parts.append(ContextTextPart(text=fallback_text))
                             else:
                                 parts.append(
                                     ContextImagePart(image_format=encoded[0], image_base64=encoded[1])
