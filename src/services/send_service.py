@@ -24,6 +24,7 @@ from src.chat.utils.utils import calculate_typing_time, get_bot_account
 from src.common.data_models.mai_message_data_model import GroupInfo, MaiMessage, MessageInfo, UserInfo
 from src.common.data_models.message_component_data_model import (
     AtComponent,
+    ByteComponent,
     DictComponent,
     EmojiComponent,
     FileComponent,
@@ -220,8 +221,13 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return bool(value)
 
 
-def _has_outbound_binary_image(message: SessionMessage) -> bool:
-    """消息里是否带原始字节的图片（图片上传比纯文本慢得多）。"""
+def _has_outbound_binary_media(message: SessionMessage) -> bool:
+    """消息里是否带原始字节的二进制媒体（图片 / 表情包 / 语音）。
+
+    这三类都要把原始字节 base64 后经反向 WS 交给对端上传 QQ，耗时比纯文本
+    高一个量级。只认 ``ImageComponent`` 会让表情包和语音落进纯文本档，
+    实测 100KB~1.8MB 的 GIF 表情经常因此被误判成「未送达」。
+    """
 
     pending: list[Any] = list(message.raw_message.components)
     while pending:
@@ -230,7 +236,7 @@ def _has_outbound_binary_image(message: SessionMessage) -> bool:
             for node in component.forward_components:
                 pending.extend(node.content)
             continue
-        if isinstance(component, ImageComponent) and component.binary_data:
+        if isinstance(component, ByteComponent) and component.binary_data:
             return True
     return False
 
@@ -241,9 +247,9 @@ def _resolve_platform_send_timeout_seconds(message: Optional[SessionMessage] = N
     背景：网关侧 send_msg 卡住时，底层 RPC 硬超时是 30s，期间整条反应链
     都在干等。设一个更短的软超时，超时即按「未送达」处理，让上层走兜底。
 
-    图片单独一档：2.6MB 的 PNG 序列化成 base64 后约 3.6MB，走反向 WS 再让
+    图片/表情包/语音单独一档：2.6MB 的 PNG 序列化成 base64 后约 3.6MB，走反向 WS 再让
     对端上传 QQ，实测会突破纯文本档的十几秒预算，被误判成「未送达」。
-    因此带原始字节图片的消息用 ``outbound_image_send_timeout_seconds``
+    因此带原始字节媒体的消息用 ``outbound_image_send_timeout_seconds``
     （默认 60s），其余消息沿用 ``outbound_send_timeout_seconds``。
 
     配置缺失或非法时退回 0（不启用），保证行为与改动前一致。
@@ -254,7 +260,7 @@ def _resolve_platform_send_timeout_seconds(message: Optional[SessionMessage] = N
 
         field = (
             "outbound_image_send_timeout_seconds"
-            if message is not None and _has_outbound_binary_image(message)
+            if message is not None and _has_outbound_binary_media(message)
             else "outbound_send_timeout_seconds"
         )
         timeout = float(getattr(global_config.visual, field, 0) or 0)
@@ -1001,7 +1007,7 @@ async def _send_via_platform_io(
         # 发送超时的兜底：网关侧卡住时不要让整条反应链干等到 RPC 硬超时（30s），
         # 超时后按「未送达」返回 None，让上层（如 SmartPoke 的 emoji 档）走级联回退。
         # 只在配置了正的秒数时启用；0 表示沿用底层驱动的超时。
-        # 带图片的消息用更长的一档超时（见 _resolve_platform_send_timeout_seconds）。
+        # 带原始字节媒体（图片/表情包/语音）的消息用更长的一档超时（见 _resolve_platform_send_timeout_seconds）。
         send_timeout = _resolve_platform_send_timeout_seconds(message)
         send_coro = platform_io_manager.send_message(
             message,
